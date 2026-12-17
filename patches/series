@@ -4,6 +4,6 @@
 #   2. ungoogled-chromium-windows platform patches
 #
 # Example entries (organize under branding/, privacy/, ui/, features/):
-# branding/oxygen-product-branding.patch
 # privacy/oxygen-hardened-defaults.patch
+branding/oxygen-product-branding.patch
 ui/oxygen-apple-minimal-theme.patch

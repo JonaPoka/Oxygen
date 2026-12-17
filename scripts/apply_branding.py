@@ -38,6 +38,7 @@ def apply_branding_overlay(source_tree: Path) -> None:
     # 2. Top-level product_logo_*.png / .svg
     for name in (
         "product_logo.svg",
+        "product_logo_animation.svg",
         "product_logo_256.png",
         "product_logo_128.png",
         "product_logo_64.png",
@@ -69,6 +70,19 @@ def apply_branding_overlay(source_tree: Path) -> None:
             for item in s_src.iterdir():
                 if item.is_file():
                     shutil.copy2(item, s_dst / item.name)
+
+    # 5. chrome://version wordmark logos in components/resources
+    comp_res_root = source_tree / "components" / "resources"
+    for src_sub, dst_sub in (
+        ("components_100_percent", "default_100_percent"),
+        ("components_200_percent", "default_200_percent"),
+    ):
+        c_src = ICONS_DIR / src_sub
+        c_dst = comp_res_root / dst_sub / "chromium"
+        if c_src.exists() and c_dst.exists():
+            for item in c_src.iterdir():
+                if item.is_file():
+                    shutil.copy2(item, c_dst / item.name)
 
     print(f"[oxygen-branding] Overlaid Pure Ring icons and BRANDING onto {theme_root}")
 

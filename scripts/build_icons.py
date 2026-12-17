@@ -144,15 +144,17 @@ def make_mono_ring(size: int = 22) -> Image.Image:
     return hi.resize((size, size), Image.Resampling.LANCZOS)
 
 
-def make_wordmark_png(cropped: Image.Image, height: int, white_text: bool) -> Image.Image:
-    """Generates `product_logo_name_22[_white].png` (100% and 200% DPI) used in About/UI."""
-    width = int(round(height * 4.4))
+def make_wordmark_png(
+    cropped: Image.Image, height: int, white_text: bool, fixed_width: int | None = None
+) -> Image.Image:
+    """Generates wordmark PNGs used in About/Version UI (`22px` and `32px`/`64px`)."""
+    width = fixed_width if fixed_width is not None else int(round(height * 4.4))
     canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     icon = place_on_square(cropped, height, margin_ratio=0.04)
     canvas.alpha_composite(icon, (0, 0))
 
     draw = ImageDraw.Draw(canvas)
-    font_size = int(round(height * 0.68))
+    font_size = int(round(height * 0.66))
     font = None
     for candidate in (
         r"C:\Windows\Fonts\SegUIVar.ttf",
@@ -218,6 +220,8 @@ def main() -> None:
     (ICONS_DIR / "win" / "tiles").mkdir(parents=True, exist_ok=True)
     (ICONS_DIR / "default_100_percent").mkdir(parents=True, exist_ok=True)
     (ICONS_DIR / "default_200_percent").mkdir(parents=True, exist_ok=True)
+    (ICONS_DIR / "components_100_percent").mkdir(parents=True, exist_ok=True)
+    (ICONS_DIR / "components_200_percent").mkdir(parents=True, exist_ok=True)
 
     # Master 1024 PNG
     place_on_square(cropped, 1024, margin_ratio=0.045).save(ICONS_DIR / "oxygen_icon_1024.png")
@@ -266,8 +270,23 @@ def main() -> None:
         save_multi_size_ico(cropped, ICONS_DIR / "win" / ico_name)
     save_multi_size_ico(incog_cropped, ICONS_DIR / "win" / "incognito.ico")
 
-    # Copy Pure Ring vector SVG as product_logo.svg
+    # Copy Pure Ring vector SVG as product_logo.svg and product_logo_animation.svg
     (ICONS_DIR / "product_logo.svg").write_bytes(PURE_RING_SVG.read_bytes())
+    (ICONS_DIR / "product_logo_animation.svg").write_bytes(PURE_RING_SVG.read_bytes())
+
+    # chrome://version wordmark logos (171x32 @ 100%, 342x64 @ 200%)
+    make_wordmark_png(cropped, 32, white_text=False, fixed_width=171).save(
+        ICONS_DIR / "components_100_percent" / "product_logo.png"
+    )
+    make_wordmark_png(cropped, 32, white_text=True, fixed_width=171).save(
+        ICONS_DIR / "components_100_percent" / "product_logo_white.png"
+    )
+    make_wordmark_png(cropped, 64, white_text=False, fixed_width=342).save(
+        ICONS_DIR / "components_200_percent" / "product_logo.png"
+    )
+    make_wordmark_png(cropped, 64, white_text=True, fixed_width=342).save(
+        ICONS_DIR / "components_200_percent" / "product_logo_white.png"
+    )
 
     qa_path = Path(r"O:\tmp\icon_qa_sheet.png")
     build_qa_sheet(cropped, qa_path)
