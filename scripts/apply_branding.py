@@ -5,7 +5,7 @@ Oxygen Browser — Binary Icon & BRANDING Overlay Applier
 
 Copies Oxygen's `branding/BRANDING` metadata and multi-resolution Pure Ring
 `.ico` / `.png` / `.svg` assets from `branding/icons/` into `build/src`'s
-`chrome/app/theme/` directories.
+`chrome/app/theme/` directories, plus the New Tab Page emblem.
 """
 
 from __future__ import annotations
@@ -83,6 +83,11 @@ def apply_branding_overlay(source_tree: Path) -> None:
             for item in c_src.iterdir():
                 if item.is_file():
                     shutil.copy2(item, c_dst / item.name)
+
+    # 6. New Tab Page emblem (listed in the NTP's BUILD.gn by the UI patch)
+    ntp_dir = source_tree / "chrome" / "browser" / "resources" / "new_tab_page_third_party"
+    if ntp_dir.exists():
+        shutil.copy2(ICONS_DIR / "product_logo_256.png", ntp_dir / "oxygen_logo.png")
 
     print(f"[oxygen-branding] Overlaid Pure Ring icons and BRANDING onto {theme_root}")
 
