@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Oxygen Browser — Binary Icon & BRANDING Overlay Applier
+
+Copies Oxygen's `branding/BRANDING` metadata and multi-resolution Pure Ring
+`.ico` / `.png` / `.svg` assets from `branding/icons/` into `build/src`'s
+`chrome/app/theme/` directories.
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+from pathlib import Path
+
+from _paths import ROOT_DIR, get_active_build_dir
+
+BRANDING_DIR = ROOT_DIR / "branding"
+ICONS_DIR = BRANDING_DIR / "icons"
+
+
+def apply_branding_overlay(source_tree: Path) -> None:
+    if not source_tree.exists():
+        raise FileNotFoundError(f"Chromium source tree does not exist: {source_tree}")
+
+    theme_root = source_tree / "chrome" / "app" / "theme"
+    chromium_theme = theme_root / "chromium"
+    if not chromium_theme.exists():
+        raise FileNotFoundError(f"Expected Chromium theme directory missing: {chromium_theme}")
+
+    # 1. Overlay BRANDING metadata
+    branding_file = BRANDING_DIR / "BRANDING"
+    if branding_file.exists():
+        shutil.copy2(branding_file, chromium_theme / "BRANDING")
+
+    # 2. Top-level product_logo_*.png / .svg
+    for name in (
+        "product_logo.svg",
+        "product_logo_256.png",
+        "product_logo_128.png",
+        "product_logo_64.png",
+        "product_logo_48.png",
+        "product_logo_24.png",
+        "product_logo_22_mono.png",
+        "product_logo_16.png",
+    ):
+        src = ICONS_DIR / name
+        if src.exists():
+            shutil.copy2(src, chromium_theme / name)
+
+    # 3. Windows .ico containers and Start Menu tiles
+    win_src = ICONS_DIR / "win"
+    win_dst = chromium_theme / "win"
+    if win_src.exists() and win_dst.exists():
+        for item in win_src.rglob("*"):
+            if item.is_file():
+                rel = item.relative_to(win_src)
+                dst = win_dst / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, dst)
+
+    # 4. 100% and 200% DPI theme assets
+    for scale_dir in ("default_100_percent", "default_200_percent"):
+        s_src = ICONS_DIR / scale_dir
+        s_dst = theme_root / scale_dir / "chromium"
+        if s_src.exists() and s_dst.exists():
+            for item in s_src.iterdir():
+                if item.is_file():
+                    shutil.copy2(item, s_dst / item.name)
+
+    print(f"[oxygen-branding] Overlaid Pure Ring icons and BRANDING onto {theme_root}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--src",
+        type=Path,
+        default=get_active_build_dir() / "src",
+        help="Path to Chromium source tree",
+    )
+    args = parser.parse_args()
+    apply_branding_overlay(args.src)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

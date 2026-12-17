@@ -1,0 +1,613 @@
+--- a/ui/color/sys_color_mixer.cc
++++ b/ui/color/sys_color_mixer.cc
+@@ -412,6 +412,101 @@
+                                      ? SetAlpha({kColorRefNeutral90}, 0x1E)
+                                      : SetAlpha({kColorRefNeutral10}, 0x1E);
+ 
++  // Oxygen default Apple-polished Quartz (Light) & Pro Graphite (Dark) palette.
++  // Eliminates Google Material 3 pastel blue surface tinting in favor of pure
++  // neutral architectural surfaces, 1px hairline dividers, and Apple HIG
++  // System Blue (#007AFF / #0A84FF) reserved strictly for active accents.
++  mixer[kColorSysPrimary] = {dark_mode ? SkColorSetRGB(0x0A, 0x84, 0xFF)
++                                       : SkColorSetRGB(0x00, 0x7A, 0xFF)};
++  mixer[kColorSysOnPrimary] = {SK_ColorWHITE};
++  mixer[kColorSysPrimaryContainer] = {
++      dark_mode ? SkColorSetRGB(0x13, 0x29, 0x42)
++                : SkColorSetRGB(0xE5, 0xF1, 0xFF)};
++  mixer[kColorSysOnPrimaryContainer] = {
++      dark_mode ? SkColorSetRGB(0x8A, 0xC7, 0xFF)
++                : SkColorSetRGB(0x00, 0x4C, 0x99)};
++  mixer[kColorSysTonalContainer] = {kColorSysPrimaryContainer};
++  mixer[kColorSysOnTonalContainer] = {kColorSysOnPrimaryContainer};
++  mixer[kColorSysBaseTonalContainer] = {kColorSysPrimaryContainer};
++  mixer[kColorSysOnBaseTonalContainer] = {kColorSysOnPrimaryContainer};
++  mixer[kColorSysTonalOutline] = {dark_mode ? SkColorSetRGB(0x23, 0x4B, 0x78)
++                                            : SkColorSetRGB(0xB8, 0xD8, 0xFF)};
++
++  // Window frame, tab strip header, toolbar, and elevated popover surfaces.
++  mixer[kColorSysHeader] = {dark_mode ? SkColorSetRGB(0x16, 0x16, 0x18)
++                                      : SkColorSetRGB(0xEA, 0xEC, 0xEF)};
++  mixer[kColorSysHeaderInactive] = {dark_mode ? SkColorSetRGB(0x1B, 0x1B, 0x1E)
++                                              : SkColorSetRGB(0xF2, 0xF3, 0xF5)};
++  mixer[kColorSysHeaderContainer] = {dark_mode ? SkColorSetRGB(0x25, 0x25, 0x29)
++                                               : SkColorSetRGB(0xE2, 0xE4, 0xE8)};
++  mixer[kColorSysHeaderContainerInactive] = {
++      dark_mode ? SkColorSetRGB(0x20, 0x20, 0x24)
++                : SkColorSetRGB(0xEC, 0xEE, 0xF1)};
++  mixer[kColorSysBase] = {dark_mode ? SkColorSetRGB(0x23, 0x23, 0x26)
++                                    : SkColorSetRGB(0xF9, 0xF9, 0xFB)};
++  mixer[kColorSysBaseContainer] = {dark_mode ? SkColorSetRGB(0x1A, 0x1A, 0x1D)
++                                             : SkColorSetRGB(0xF2, 0xF2, 0xF5)};
++  mixer[kColorSysBaseContainerElevated] = {
++      dark_mode ? SkColorSetRGB(0x2A, 0x2A, 0x2E) : SK_ColorWHITE};
++  mixer[kColorSysBaseContainerOnSurface] = {kColorSysBaseContainer};
++
++  // Pure neutral WebUI & card surface hierarchy (no blue cast).
++  mixer[kColorSysSurface] = {dark_mode ? SkColorSetRGB(0x1C, 0x1C, 0x1E)
++                                       : SK_ColorWHITE};
++  mixer[kColorSysSurface1] = {dark_mode ? SkColorSetRGB(0x20, 0x20, 0x23)
++                                        : SkColorSetRGB(0xFA, 0xFA, 0xFC)};
++  mixer[kColorSysSurface2] = {dark_mode ? SkColorSetRGB(0x24, 0x24, 0x28)
++                                        : SkColorSetRGB(0xF5, 0xF5, 0xF7)};
++  mixer[kColorSysSurface3] = {dark_mode ? SkColorSetRGB(0x29, 0x29, 0x2D)
++                                        : SkColorSetRGB(0xEF, 0xEF, 0xF2)};
++  mixer[kColorSysSurface4] = {dark_mode ? SkColorSetRGB(0x2E, 0x2E, 0x33)
++                                        : SkColorSetRGB(0xEA, 0xEA, 0xEF)};
++  mixer[kColorSysSurface5] = {dark_mode ? SkColorSetRGB(0x34, 0x34, 0x3A)
++                                        : SkColorSetRGB(0xE4, 0xE4, 0xE9)};
++  mixer[kColorSysSurfaceVariant] = {dark_mode ? SkColorSetRGB(0x2C, 0x2C, 0x30)
++                                              : SkColorSetRGB(0xE8, 0xE8, 0xED)};
++  mixer[kColorSysNeutralContainer] = {
++      dark_mode ? SkColorSetRGB(0x25, 0x25, 0x29)
++                : SkColorSetRGB(0xF2, 0xF2, 0xF5)};
++  mixer[kColorSysOmniboxContainer] = {
++      dark_mode ? SkColorSetRGB(0x18, 0x18, 0x1B)
++                : SkColorSetRGB(0xEF, 0xEF, 0xF2)};
++
++  // Apple ink typography, SF-Symbol balanced icon tones, and hairline dividers.
++  mixer[kColorSysOnSurface] = {dark_mode ? SkColorSetRGB(0xF5, 0xF5, 0xF7)
++                                         : SkColorSetRGB(0x1D, 0x1D, 0x1F)};
++  mixer[kColorSysOnSurfaceSecondary] = {
++      dark_mode ? SkColorSetRGB(0xA1, 0xA1, 0xA6)
++                : SkColorSetRGB(0x51, 0x51, 0x54)};
++  mixer[kColorSysOnSurfaceSubtle] = {
++      dark_mode ? SkColorSetRGB(0x98, 0x98, 0x9D)
++                : SkColorSetRGB(0x6E, 0x6E, 0x73)};
++  mixer[kColorSysOnHeaderPrimary] = {kColorSysOnSurface};
++  mixer[kColorSysOnHeaderPrimaryInactive] = {kColorSysOnSurfaceSubtle};
++  mixer[kColorSysOutline] = {dark_mode ? SkColorSetRGB(0x3D, 0x3D, 0x42)
++                                       : SkColorSetRGB(0xD2, 0xD2, 0xD7)};
++  mixer[kColorSysNeutralOutline] = {kColorSysOutline};
++  mixer[kColorSysDivider] = {dark_mode ? SkColorSetRGB(0x33, 0x33, 0x38)
++                                       : SkColorSetRGB(0xE2, 0xE2, 0xE7)};
++  mixer[kColorSysOnHeaderDivider] = {
++      dark_mode ? SkColorSetARGB(0x24, 0xFF, 0xFF, 0xFF)
++                : SkColorSetARGB(0x20, 0x1D, 0x1D, 0x1F)};
++  mixer[kColorSysOnHeaderDividerInactive] = {
++      dark_mode ? SkColorSetARGB(0x18, 0xFF, 0xFF, 0xFF)
++                : SkColorSetARGB(0x16, 0x1D, 0x1D, 0x1F)};
++
++  // Tactile hover states, focus ring, and classic macOS text selection tint.
++  mixer[kColorSysStateHeaderHover] = {
++      dark_mode ? SkColorSetARGB(0x16, 0xFF, 0xFF, 0xFF)
++                : SkColorSetARGB(0x10, 0x1D, 0x1D, 0x1F)};
++  mixer[kColorSysStateFocusRing] = {kColorSysPrimary};
++  mixer[kColorSysStateTextHighlight] = {
++      dark_mode ? SkColorSetRGB(0x1E, 0x4E, 0x8C)
++                : SkColorSetRGB(0xB4, 0xD8, 0xFD)};
++  mixer[kColorSysStateOnTextHighlight] = {
++      dark_mode ? SkColorSetRGB(0xF5, 0xF5, 0xF7)
++                : SkColorSetRGB(0x1D, 0x1D, 0x1F)};
++
+   // If grayscale is specified the design intention is to apply the grayscale
+   // overrides over the baseline palette.
+   if (key.user_color_source == ColorProviderKey::UserColorSource::kGrayscale) {
+--- a/chrome/browser/ui/color/material_chrome_color_mixer.cc
++++ b/chrome/browser/ui/color/material_chrome_color_mixer.cc
+@@ -554,7 +554,7 @@
+       {ui::kColorSysStateDisabled}, {kColorToolbar})};
+   mixer[kColorToolbarButtonIconPressed] = {kColorToolbarButtonIconHovered};
+   mixer[kColorToolbarButtonText] = {ui::kColorSysOnSurfaceSecondary};
+-  mixer[kColorToolbarContentAreaSeparator] = {ui::kColorSysSurfaceVariant};
++  mixer[kColorToolbarContentAreaSeparator] = {ui::kColorSysDivider};
+   mixer[kColorToolbarFeaturePromoHighlight] = {ui::kColorSysPrimary};
+   mixer[kColorToolbarIconContainerBorder] = {ui::kColorSysNeutralOutline};
+   mixer[kColorToolbarInkDropHover] = {ui::kColorSysStateHoverOnSubtle};
+--- a/chrome/browser/ui/color/material_tab_strip_color_mixer.cc
++++ b/chrome/browser/ui/color/material_tab_strip_color_mixer.cc
+@@ -76,15 +76,14 @@
+   mixer[kColorTabDividerFrameActive] = {ui::kColorSysOnHeaderDivider};
+   mixer[kColorTabDividerFrameInactive] = {ui::kColorSysOnHeaderDividerInactive};
+ 
+-  // Tabstrip Control Button colors.
++  // Tabstrip Control Button colors: clean Safari-style floating '+' button
++  // without a permanent filled circle badge at rest.
+   mixer[kColorNewTabButtonCRForegroundFrameActive] = {
+-      ui::kColorSysOnSurfaceSubtle};
++      ui::kColorSysOnSurfaceSecondary};
+   mixer[kColorNewTabButtonCRForegroundFrameInactive] = {
+       ui::kColorSysOnSurfaceSubtle};
+-  mixer[kColorNewTabButtonCRBackgroundFrameActive] = {
+-      ui::kColorSysHeaderContainer};
+-  mixer[kColorNewTabButtonCRBackgroundFrameInactive] = {
+-      ui::kColorSysHeaderContainerInactive};
++  mixer[kColorNewTabButtonCRBackgroundFrameActive] = {SK_ColorTRANSPARENT};
++  mixer[kColorNewTabButtonCRBackgroundFrameInactive] = {SK_ColorTRANSPARENT};
+ 
+   mixer[kColorTabSearchButtonCRForegroundFrameActive] = {
+       ui::kColorSysOnSurfacePrimary};
+--- a/chrome/browser/ui/color/win/native_chrome_color_mixer_win.cc
++++ b/chrome/browser/ui/color/win/native_chrome_color_mixer_win.cc
+@@ -335,12 +335,6 @@
+       ui::kColorFocusableBorderFocused, ui::kColorFrameActive,
+       color_utils::kMinimumVisibleContrastRatio);
+ 
+-  if (key.color_mode == ui::ColorProviderKey::ColorMode::kLight) {
+-    mixer[kColorNewTabPageBackground] = {ui::kColorNativeWindow};
+-    mixer[kColorNewTabPageLink] = {ui::kColorNativeHotlight};
+-    mixer[kColorNewTabPageText] = {ui::kColorNativeWindowText};
+-  }
+-
+   if (key.contrast_mode == ui::ColorProviderKey::ContrastMode::kHigh) {
+     AddNativeHighContrastColors(mixer);
+   } else {
+--- a/ui/views/layout/layout_provider.cc
++++ b/ui/views/layout/layout_provider.cc
+@@ -194,10 +194,11 @@
+     case Emphasis::kNone:
+       return 0;
+     case Emphasis::kLow:
++      return 6;
+     case Emphasis::kMedium:
+-      return 4;
++      return 8;
+     case Emphasis::kHigh:
+-      return 8;
++      return 10;
+     case Emphasis::kMaximum:
+       return std::min(size.width(), size.height()) / 2;
+   }
+@@ -207,7 +208,7 @@
+   static constexpr auto shape_token_map =
+       base::MakeFixedFlatMap<ShapeContextTokens, ShapeSysTokens>({
+           {ShapeContextTokens::kBadgeRadius, ShapeSysTokens::kXSmall},
+-          {ShapeContextTokens::kButtonRadius, ShapeSysTokens::kFull},
++          {ShapeContextTokens::kButtonRadius, ShapeSysTokens::kSmall},
+           {ShapeContextTokens::kComboboxRadius, ShapeSysTokens::kSmall},
+           {ShapeContextTokens::kDialogRadius, ShapeSysTokens::kMediumSmall},
+           {ShapeContextTokens::kMenuRadius, ShapeSysTokens::kMediumSmall},
+--- a/chrome/browser/ui/layout_constants.cc
++++ b/chrome/browser/ui/layout_constants.cc
+@@ -54,7 +54,7 @@
+     case LayoutConstant::kLocationBarChildInternalSpacing:
+       return touch_ui ? 10 : 4;
+     case LayoutConstant::kLocationBarChildCornerRadius:
+-      return 12;
++      return 7;
+     case LayoutConstant::kLocationBarChipIconSize:
+       return 16;
+     case LayoutConstant::kLocationBarChipPadding:
+@@ -88,7 +88,7 @@
+     case LayoutConstant::kLocationBarTrailingDecorationInnerPadding:
+       return touch_ui ? 3 : 8;
+     case LayoutConstant::kLocationBarHeight:
+-      return touch_ui ? 36 : 34;
++      return touch_ui ? 36 : 32;
+     // LINT.IfChange(LocationBarIconSize)
+     case LayoutConstant::kLocationBarIconSize:
+       return touch_ui ? 20 : 16;
+@@ -133,7 +133,7 @@
+     case LayoutConstant::kTabstripToolbarOverlap:
+       return 1;
+     case LayoutConstant::kToolbarButtonHeight:
+-      return touch_ui ? 48 : 34;
++      return touch_ui ? 48 : 32;
+     case LayoutConstant::kToolbarButtonIconSize:
+       return touch_ui ? kDefaultTouchableIconSize
+                       : kDefaultIconSizeChromeRefresh;
+@@ -144,7 +144,7 @@
+     case LayoutConstant::kToolbarDividerSpacing:
+       return 9;
+     case LayoutConstant::kToolbarDividerWidth:
+-      return 2;
++      return 1;
+     case LayoutConstant::kToolbarElementPadding:
+       return touch_ui ? 0 : 4;
+     case LayoutConstant::kToolbarIconDefaultMargin:
+@@ -162,7 +162,7 @@
+     case LayoutConstant::kMainBackgroundRegionCornerRadius:
+     case LayoutConstant::kToolbarCornerRadius:
+     case LayoutConstant::kVerticalTabCornerRadius:
+-      return 8;
++      return 10;
+     case LayoutConstant::kVerticalTabHeight:
+       return 30;
+     case LayoutConstant::kVerticalTabPinnedHeight:
+@@ -227,13 +227,13 @@
+     }
+ 
+     case TOOLBAR_BUTTON:
+-      return gfx::Insets(touch_ui ? 12 : 7);
++      return gfx::Insets(touch_ui ? 12 : 6);
+ 
+     case BROWSER_APP_MENU_CHIP_PADDING:
+       if (touch_ui) {
+         return GetLayoutInsets(TOOLBAR_BUTTON);
+       } else {
+-        return gfx::Insets::TLBR(7, 4, 7, 6);
++        return gfx::Insets::TLBR(6, 4, 6, 6);
+       }
+ 
+     case WEB_APP_APP_MENU_CHIP_PADDING:
+@@ -246,11 +246,11 @@
+       if (touch_ui) {
+         return GetLayoutInsets(TOOLBAR_BUTTON);
+       } else {
+-        return gfx::Insets::TLBR(7, 10, 7, 4);
++        return gfx::Insets::TLBR(6, 10, 6, 4);
+       }
+ 
+     case TOOLBAR_INTERIOR_MARGIN:
+-      return touch_ui ? gfx::Insets::VH(4, 0) : gfx::Insets::VH(6, 6);
++      return touch_ui ? gfx::Insets::VH(4, 0) : gfx::Insets::VH(5, 8);
+ 
+     case WEBUI_TAB_STRIP_TOOLBAR_INTERIOR_MARGIN:
+       return gfx::Insets::VH(4, 0);
+--- a/chrome/browser/ui/tabs/tab_style.cc
++++ b/chrome/browser/ui/tabs/tab_style.cc
+@@ -19,7 +19,7 @@
+ 
+ // Thickness in DIPs of the separator painted on the left and right edges of
+ // the tab.
+-constexpr int kSeparatorThickness = 2;
++constexpr int kSeparatorThickness = 1;
+ constexpr int kSeparatorHorizontalMargin = 2;
+ constexpr int kSeparatorHeight = 16;
+ 
+@@ -95,11 +95,11 @@
+ }
+ 
+ int TabStyle::GetTopCornerRadius() const {
+-  return 10;
++  return 9;
+ }
+ 
+ int TabStyle::GetBottomCornerRadius() const {
+-  return 12;
++  return 9;
+ }
+ 
+ int TabStyle::GetBottomExtensionWidth() const {
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+@@ -144,6 +144,7 @@
+ #include "ui/events/event.h"
+ #include "ui/gfx/animation/slide_animation.h"
+ #include "ui/gfx/canvas.h"
++#include "ui/gfx/color_utils.h"
+ #include "ui/gfx/geometry/skia_conversions.h"
+ #include "ui/gfx/image/image.h"
+ #include "ui/gfx/paint_vector_icon.h"
+@@ -272,7 +273,8 @@
+                  !full_popup_completed_first_paint;
+         }));
+     views::FocusRing::Get(this)->SetOutsetFocusRingDisabled(true);
+-    views::InstallPillHighlightPathGenerator(this);
++    views::InstallRoundRectHighlightPathGenerator(
++        this, gfx::Insets(), ComputeBorderRadius(gfx::Size()));
+ 
+ #if BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
+     if (features::IsOsLevelGeolocationPermissionSupportEnabled()) {
+@@ -576,7 +578,7 @@
+ // static
+ int LocationBarView::ComputeBorderRadius(gfx::Size size) {
+   return ChromeLayoutProvider::Get()->GetCornerRadiusMetric(
+-      views::Emphasis::kMaximum, size);
++      views::Emphasis::kHigh, size);
+ }
+ 
+ // static
+@@ -1526,10 +1528,9 @@
+ 
+   background_color_ = gfx::Tween::ColorValueBetween(opacity, normal, hovered);
+   if (is_caret_visible) {
+-    // Match the background color to the popup if the Omnibox is visibly
+-    // focused.
++    // Elevate the address bar to a crisp card surface when focused.
+     background_color_ =
+-        color_provider->GetColor(kColorOmniboxResultsBackground);
++        color_provider->GetColor(ui::kColorSysBaseContainerElevated);
+   } else if (input_in_progress && !high_contrast) {
+     // Under CR23 guidelines, if the Omnibox is unfocused, but still contains
+     // in-progress user input, the background color matches the popup (unless
+@@ -1551,6 +1552,11 @@
+     // but still contains in-progress user input, a unique border color will be
+     // applied.
+     border_color = color_provider->GetColor(kColorLocationBarBorderOnMismatch);
++  } else if (!is_caret_visible) {
++    // Subtle 1px Apple-style hairline rim around the unfocused address capsule.
++    border_color =
++        SkColorSetA(color_provider->GetColor(ui::kColorSysOnSurface),
++                    color_utils::IsDark(background_color_) ? 0x1A : 0x12);
+   }
+ 
+   if (is_popup_mode_) {
+--- a/chrome/browser/ui/views/toolbar/toolbar_button.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_button.cc
+@@ -166,7 +166,7 @@
+ 
+ int ToolbarButton::GetRoundedCornerRadius() const {
+   return ChromeLayoutProvider::Get()->GetCornerRadiusMetric(
+-      views::Emphasis::kMaximum, GetTargetSize());
++      views::Emphasis::kMedium, GetTargetSize());
+ }
+ 
+ float ToolbarButton::GetCornerRadiusFor(ToolbarButton::Edge edge) const {
+--- a/chrome/browser/ui/views/tabs/tab_strip_control_button.cc
++++ b/chrome/browser/ui/views/tabs/tab_strip_control_button.cc
+@@ -203,7 +203,7 @@
+ }
+ 
+ int TabStripControlButton::GetCornerRadius() const {
+-  return TabStripControlButton::kButtonSize.width() / 2;
++  return 8;
+ }
+ 
+ int TabStripControlButton::GetFlatCornerRadius() const {
+--- a/chrome/browser/resources/new_tab_page_third_party/new_tab_page_third_party.html
++++ b/chrome/browser/resources/new_tab_page_third_party/new_tab_page_third_party.html
+@@ -6,20 +6,35 @@
+     <title>$i18n{title}</title>
+     <style>
+       html {
+-        --ntp-focus-shadow-color: rgba(var(--google-blue-600-rgb), .4);
+-        --ntp-theme-text-color: var(--google-grey-800);
++        --ntp-accent: #007AFF;
++        --ntp-focus-shadow-color: rgba(0, 122, 255, 0.32);
++        --ntp-theme-text-color: #1D1D1F;
++        --ntp-muted-text-color: #6E6E73;
++        --ntp-ambient-glow: rgba(0, 122, 255, 0.045);
++        --ntp-ring-stroke: rgba(29, 29, 31, 0.16);
++        --ntp-ring-accent: rgba(0, 122, 255, 0.42);
+         background-attachment: fixed;
+         background-color: $i18n{colorBackground};
++        background-image: radial-gradient(
++            ellipse 70% 45% at 50% 0%, var(--ntp-ambient-glow), transparent);
+         background-position: $i18n{backgroundPosition};
+         background-repeat: $i18n{backgroundTiling};
++        font-family: -apple-system, BlinkMacSystemFont,
++            "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
++        -webkit-font-smoothing: antialiased;
+         height: 100%;
+         overflow: auto;
+       }
+ 
+       @media (prefers-color-scheme: dark) {
+         html {
+-          --ntp-focus-shadow-color: rgba(var(--google-blue-300-rgb), .5);
+-          --ntp-theme-text-color: white;
++          --ntp-accent: #0A84FF;
++          --ntp-focus-shadow-color: rgba(10, 132, 255, 0.42);
++          --ntp-theme-text-color: #F5F5F7;
++          --ntp-muted-text-color: #98989D;
++          --ntp-ambient-glow: rgba(10, 132, 255, 0.075);
++          --ntp-ring-stroke: rgba(245, 245, 247, 0.20);
++          --ntp-ring-accent: rgba(56, 189, 248, 0.50);
+         }
+       }
+ 
+@@ -31,14 +46,46 @@
+ 
+       body {
+         align-items: center;
++        box-sizing: border-box;
+         display: flex;
+-        height: 100vh;
++        flex-direction: column;
++        gap: 28px;
+         justify-content: center;
+         margin: 0;
++        min-height: 100vh;
++        padding: 32px 24px 64px;
++      }
++
++      .oxygen-hero {
++        align-items: center;
++        display: flex;
++        flex-direction: column;
++        gap: 10px;
++        opacity: 0.94;
++        pointer-events: none;
++        user-select: none;
++      }
++
++      .oxygen-emblem {
++        border-radius: 13px;
++        box-shadow: 0 10px 24px rgba(0, 0, 0, 0.12);
++        height: 54px;
++        width: 54px;
++      }
++
++      .oxygen-wordmark {
++        color: var(--ntp-theme-text-color);
++        font-size: 19px;
++        font-weight: 560;
++        letter-spacing: -0.022em;
++      }
++
++      html[has-custom-background] .oxygen-wordmark {
++        text-shadow: 0 1px 12px rgba(0, 0, 0, 0.35);
+       }
+ 
+       cr-most-visited {
+-        --most-visited-focus-shadow: 0 0 0 2px var(--ntp-focus-shadow-color);
++        --most-visited-focus-shadow: 0 0 0 3px var(--ntp-focus-shadow-color);
+         --most-visited-text-color: var(--ntp-theme-text-color);
+         --most-visited-text-shadow: none;
+       }
+@@ -50,6 +97,34 @@
+   </head>
+   <body>
+     <script type="module" src="strings.m.js"></script>
++    <div class="oxygen-hero" aria-hidden="true">
++      <svg class="oxygen-emblem" viewBox="0 0 512 512" fill="none">
++        <defs>
++          <linearGradient id="oxyBg" x1="0%" y1="0%" x2="100%" y2="100%">
++            <stop offset="0%" stop-color="#2A2E36"/>
++            <stop offset="55%" stop-color="#1C1F25"/>
++            <stop offset="100%" stop-color="#121418"/>
++          </linearGradient>
++          <linearGradient id="oxyTorus" x1="18%" y1="10%" x2="82%" y2="90%">
++            <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.90"/>
++            <stop offset="42%" stop-color="#BAE6FD" stop-opacity="0.48"/>
++            <stop offset="74%" stop-color="#64748B" stop-opacity="0.40"/>
++            <stop offset="100%" stop-color="#E2E8F0" stop-opacity="0.82"/>
++          </linearGradient>
++          <linearGradient id="oxySpec" x1="15%" y1="5%" x2="85%" y2="95%">
++            <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/>
++            <stop offset="50%" stop-color="#7DD3FC" stop-opacity="0.28"/>
++            <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.72"/>
++          </linearGradient>
++        </defs>
++        <rect width="512" height="512" rx="116" fill="url(#oxyBg)"/>
++        <rect x="4" y="4" width="504" height="504" rx="112" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="6"/>
++        <circle cx="256" cy="256" r="126" stroke="url(#oxyTorus)" stroke-width="60"/>
++        <circle cx="256" cy="256" r="156" stroke="url(#oxySpec)" stroke-width="3.5"/>
++        <circle cx="256" cy="256" r="96" stroke="url(#oxySpec)" stroke-width="3" opacity="0.82"/>
++      </svg>
++      <div class="oxygen-wordmark">Oxygen</div>
++    </div>
+     <cr-most-visited></cr-most-visited>
+     <script type="module" src="new_tab_page_third_party.js"></script>
+     <link rel="stylesheet" href="chrome://resources/css/text_defaults_md.css">
+--- a/chrome/browser/resources/new_tab_page_incognito_guest/incognito_and_guest_tab.css
++++ b/chrome/browser/resources/new_tab_page_incognito_guest/incognito_and_guest_tab.css
+@@ -2,34 +2,45 @@
+  * Use of this source code is governed by a BSD-style license that can be
+  * found in the LICENSE file.
+  *
+- * Incognito and guest mode NTP shared CSS. */
++ * Oxygen Browser — Apple-polished Private & Guest NTP shared CSS. */
+ 
+- body {
++body {
+   -webkit-font-smoothing: antialiased;
+-  font-size: 85%;
++  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Display",
++      "Segoe UI", system-ui, sans-serif;
++  font-size: 87.5%;
+ }
+ 
+ @media (prefers-color-scheme: dark) {
+   html {
+-    background: rgb(53, 54, 58);
+-    color: rgb(232, 234, 237);  /* --google-grey-200 */
++    background: #141416;
++    color: #F5F5F7;
+   }
+ }
+ 
+ h1 {
+-  font-size: 200%;
+-  font-weight: 400;
+-  margin-bottom: .77em;
++  font-size: 185%;
++  font-weight: 600;
++  letter-spacing: -0.022em;
++  margin-bottom: 0.65em;
+ }
+ 
+ p {
+-  line-height: 1.5;
+-  margin: .588em 0;
++  color: #6E6E73;
++  line-height: 1.55;
++  margin: 0.588em 0;
+   text-align: start;
+ }
+ 
++@media (prefers-color-scheme: dark) {
++  p {
++    color: rgba(245, 245, 247, 0.76);
++  }
++}
++
+ a {
+-  color: rgb(51, 103, 214);
++  color: #007AFF;
++  text-decoration: none;
+ }
+ 
+ a:hover {
+@@ -37,32 +48,52 @@
+ }
+ 
+ .learn-more-button {
+-  color: rgb(66, 133, 244);
++  border-radius: 8px;
++  color: #007AFF;
+   display: inline-block;
+   font-size: 92.8%;
+-  font-weight: 500;
+-  margin-top: 1.98em;
+-  padding: 10.5px 12px;
++  font-weight: 520;
++  margin-top: 1.75em;
++  padding: 9px 14px;
++  transition: background-color 0.15s ease;
++}
++
++.learn-more-button:hover {
++  background-color: rgba(10, 132, 255, 0.12);
++  text-decoration: none;
+ }
+ 
+ @media (prefers-color-scheme: dark) {
+   :-webkit-any(a, .learn-more-button) {
+-    color: rgb(138, 180, 248);  /* --google-blue-300 */
++    color: #0A84FF;
+   }
+ }
+ 
+ .content {
++  background: rgba(255, 255, 255, 0.82);
++  backdrop-filter: blur(20px);
++  border: 1px solid rgba(29, 29, 31, 0.08);
++  border-radius: 18px;
+   box-sizing: border-box;
+-  margin: 3.5em auto 0;
+-  max-width: 480px;
++  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.06);
++  margin: 4.5em auto 0;
++  max-width: 500px;
+   min-width: 240px;
+-  padding: 30px 35px;
++  padding: 34px 38px;
+   text-align: center;
+ }
+ 
++@media (prefers-color-scheme: dark) {
++  .content {
++    background: rgba(30, 30, 34, 0.76);
++    border-color: rgba(255, 255, 255, 0.08);
++    box-shadow: 0 20px 48px rgba(0, 0, 0, 0.28);
++  }
++}
++
+ html[hascustombackground='true'] .content {
+-  border-radius: 2px;
+-  box-shadow: 0 4px 6px 1px rgba(0, 0, 0, 0.4);
++  border-radius: 18px;
++  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+ }
+ 
+ .content > span {
+@@ -82,7 +113,7 @@
+ 
+   /* Adjustment for narrow screen to prevent horizontal scrollbar. */
+   .content {
+-    padding: 16px 8px;
++    padding: 20px 14px;
+   }
+ }
+ 

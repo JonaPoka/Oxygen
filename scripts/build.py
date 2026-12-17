@@ -32,18 +32,19 @@ from _paths import (
     get_volume_filesystem,
 )
 
-def _load_oxygen_patches_module():
+def _load_local_script(module_name: str, filename: str):
     spec = importlib.util.spec_from_file_location(
-        "oxygen_patches", Path(__file__).resolve().with_name("patches.py")
+        module_name, Path(__file__).resolve().with_name(filename)
     )
     if spec is None or spec.loader is None:
-        raise RuntimeError("Failed to load scripts/patches.py")
+        raise RuntimeError(f"Failed to load scripts/{filename}")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-apply_oxygen_patches = _load_oxygen_patches_module().apply_oxygen_patches
+apply_oxygen_patches = _load_local_script("oxygen_patches", "patches.py").apply_oxygen_patches
+apply_branding_overlay = _load_local_script("oxygen_branding", "apply_branding.py").apply_branding_overlay
 
 sys.path.insert(0, str(UPSTREAM_CORE_DIR / "utils"))
 import _extraction  # type: ignore  # noqa: E402
@@ -295,6 +296,8 @@ def stage_prepare(args: argparse.Namespace, build_dir: Path, source_tree: Path, 
     )
     get_logger().info("Applying Oxygen overlay patches...")
     apply_oxygen_patches(source_tree, dry_run=False)
+    get_logger().info("Applying Oxygen Pure Ring branding & icon assets...")
+    apply_branding_overlay(source_tree)
 
     # Domain substitution (upstream + Oxygen extras)
     upstream_dom_sub = (

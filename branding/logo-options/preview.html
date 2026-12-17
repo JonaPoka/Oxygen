@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Oxygen Browser — Logo Options & Apple-Polished Theme Preview</title>
+  <style>
+    :root {
+      --page-bg: #F5F5F7;
+      --card-bg: rgba(255, 255, 255, 0.82);
+      --card-border: rgba(0, 0, 0, 0.08);
+      --ink: #1D1D1F;
+      --ink-secondary: #6E6E73;
+      --accent: #007AFF;
+      --accent-soft: rgba(0, 122, 255, 0.12);
+
+      /* Exact Oxygen C++ Light Mode Tokens */
+      --oxy-header: #EAECEF;
+      --oxy-toolbar: #F9F9FB;
+      --oxy-omnibox: #EFEFF2;
+      --oxy-omnibox-border: rgba(29, 29, 31, 0.08);
+      --oxy-surface: #FFFFFF;
+      --oxy-ntp-bg: #F9F9FB;
+      --oxy-divider: rgba(29, 29, 31, 0.09);
+      --oxy-icon: #515154;
+      --oxy-hover: rgba(29, 29, 31, 0.06);
+    }
+
+    html[data-theme="dark"] {
+      --page-bg: #0D0D0F;
+      --card-bg: rgba(28, 28, 31, 0.84);
+      --card-border: rgba(255, 255, 255, 0.09);
+      --ink: #F5F5F7;
+      --ink-secondary: #A1A1A6;
+      --accent: #0A84FF;
+      --accent-soft: rgba(10, 132, 255, 0.18);
+
+      /* Exact Oxygen C++ Dark Mode Tokens */
+      --oxy-header: #161618;
+      --oxy-toolbar: #232326;
+      --oxy-omnibox: #18181B;
+      --oxy-omnibox-border: rgba(255, 255, 255, 0.09);
+      --oxy-surface: #1C1C1E;
+      --oxy-ntp-bg: #1C1C1E;
+      --oxy-divider: rgba(255, 255, 255, 0.08);
+      --oxy-icon: #A1A1A6;
+      --oxy-hover: rgba(255, 255, 255, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 40px 28px 72px;
+      background: var(--page-bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      transition: background 0.25s ease, color 0.25s ease;
+    }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 36px;
+    }
+
+    h1 {
+      font-size: 30px;
+      font-weight: 650;
+      letter-spacing: -0.025em;
+      margin: 0 0 6px;
+    }
+
+    .subtitle {
+      margin: 0;
+      color: var(--ink-secondary);
+      font-size: 15px;
+    }
+
+    .theme-toggle {
+      display: inline-flex;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      padding: 3px;
+      backdrop-filter: blur(16px);
+    }
+
+    .theme-toggle button {
+      border: 0;
+      background: transparent;
+      color: var(--ink-secondary);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 550;
+      padding: 7px 15px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+
+    .theme-toggle button.active {
+      background: var(--accent);
+      color: #FFFFFF;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(265px, 1fr));
+      gap: 20px;
+      margin-bottom: 44px;
+    }
+
+    .logo-card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 18px;
+      padding: 20px;
+      cursor: pointer;
+      transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+      backdrop-filter: blur(20px);
+    }
+
+    .logo-card:hover {
+      transform: translateY(-2px);
+    }
+
+    .logo-card.selected {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft), 0 16px 36px rgba(0, 0, 0, 0.08);
+    }
+
+    .render-wrap {
+      border-radius: 14px;
+      overflow: hidden;
+      aspect-ratio: 1 / 1;
+      background: #E9ECEF;
+      margin-bottom: 16px;
+      border: 1px solid var(--card-border);
+    }
+
+    .render-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .badge {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 3px 8px;
+      border-radius: 6px;
+      margin-bottom: 8px;
+    }
+
+    .logo-card h3 {
+      margin: 0 0 6px;
+      font-size: 17px;
+      font-weight: 620;
+      letter-spacing: -0.01em;
+    }
+
+    .logo-card p {
+      margin: 0 0 16px;
+      font-size: 13px;
+      line-height: 1.48;
+      color: var(--ink-secondary);
+    }
+
+    .scale-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-top: 12px;
+      border-top: 1px solid var(--card-border);
+    }
+
+    .scale-strip span {
+      font-size: 11px;
+      color: var(--ink-secondary);
+    }
+
+    .scale-icons {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    /* Live Oxygen Browser Chrome Mockup */
+    .section-title {
+      font-size: 19px;
+      font-weight: 620;
+      letter-spacing: -0.015em;
+      margin: 0 0 14px;
+    }
+
+    .browser-window {
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid var(--card-border);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.16);
+      background: var(--oxy-ntp-bg);
+    }
+
+    .tab-strip {
+      background: var(--oxy-header);
+      height: 40px;
+      display: flex;
+      align-items: flex-end;
+      padding: 6px 12px 0;
+      gap: 4px;
+      user-select: none;
+    }
+
+    .tab {
+      height: 34px;
+      padding: 0 14px;
+      border-radius: 9px 9px 0 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      min-width: 175px;
+    }
+
+    .tab.active {
+      background: var(--oxy-toolbar);
+      color: var(--ink);
+      font-weight: 520;
+    }
+
+    .tab-sep {
+      width: 1px;
+      height: 16px;
+      background: var(--oxy-divider);
+      align-self: center;
+    }
+
+    .new-tab-btn {
+      width: 28px;
+      height: 28px;
+      margin-bottom: 3px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--oxy-icon);
+      font-size: 17px;
+    }
+
+    .new-tab-btn:hover { background: var(--oxy-hover); }
+
+    .toolbar {
+      background: var(--oxy-toolbar);
+      height: 44px;
+      padding: 5px 10px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      border-bottom: 1px solid var(--oxy-divider);
+    }
+
+    .tb-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--oxy-icon);
+    }
+
+    .tb-btn:hover { background: var(--oxy-hover); }
+
+    .omnibox {
+      flex: 1;
+      max-width: 680px;
+      margin: 0 auto;
+      height: 32px;
+      border-radius: 10px;
+      background: var(--oxy-omnibox);
+      border: 1px solid var(--oxy-omnibox-border);
+      display: flex;
+      align-items: center;
+      padding: 0 12px;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--ink);
+      transition: all 0.15s ease;
+    }
+
+    .omnibox:hover, .omnibox:focus-within {
+      background: var(--oxy-surface);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+
+    .omnibox .domain-muted { color: var(--ink-secondary); }
+
+    .ntp-viewport {
+      height: 330px;
+      background: radial-gradient(circle at 50% 0%, var(--accent-soft), transparent 62%), var(--oxy-ntp-bg);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 24px;
+    }
+
+    .ntp-logo {
+      width: 64px;
+      height: 64px;
+      border-radius: 15px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
+    }
+
+    .ntp-wordmark {
+      font-size: 22px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+
+    .ntp-tagline {
+      font-size: 13px;
+      color: var(--ink-secondary);
+      margin-top: -6px;
+    }
+
+    .ntp-tiles {
+      display: flex;
+      gap: 14px;
+      margin-top: 10px;
+    }
+
+    .ntp-tile {
+      width: 76px;
+      height: 76px;
+      border-radius: 14px;
+      background: var(--card-bg);
+      border: 1px solid var(--oxy-divider);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--ink-secondary);
+    }
+
+    .tile-dot {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: var(--oxy-omnibox);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Oxygen Browser — Brand &amp; Theme Studio</h1>
+        <p class="subtitle">Click any logo option below to test it live inside Oxygen's Apple-polished Light &amp; Dark UI.</p>
+      </div>
+      <div class="theme-toggle">
+        <button id="btn-light" class="active" onclick="setMode('light')">Quartz Light</button>
+        <button id="btn-dark" onclick="setMode('dark')">Graphite Dark</button>
+      </div>
+    </header>
+
+    <div class="grid">
+      <div class="logo-card selected" onclick="selectLogo(this, 'vectors/option_a_pure_ring.svg', 'Option A — Pure Ring')">
+        <div class="render-wrap"><img src="renders/option_a_pure_ring.jpg" alt="Option A Pure Ring"></div>
+        <span class="badge">Option A</span>
+        <h3>Pure Ring</h3>
+        <p>Frosted visionOS glass torus floating over matte graphite-slate with subtle arctic refraction. Calm, timeless, zero clutter.</p>
+        <div class="scale-strip">
+          <span>Vector scales</span>
+          <div class="scale-icons">
+            <img src="vectors/option_a_pure_ring.svg" width="36" height="36" alt="36px">
+            <img src="vectors/option_a_pure_ring.svg" width="24" height="24" alt="24px">
+            <img src="vectors/option_a_pure_ring.svg" width="16" height="16" alt="16px">
+          </div>
+        </div>
+      </div>
+
+      <div class="logo-card" onclick="selectLogo(this, 'vectors/option_b_o2_orbital.svg', 'Option B — O₂ Orbital')">
+        <div class="render-wrap"><img src="renders/option_b_o2_orbital.jpg" alt="Option B O2 Orbital"></div>
+        <span class="badge">Option B</span>
+        <h3>O₂ Orbital</h3>
+        <p>Brushed-titanium ring paired with a jewel-like sky-cyan glass sphere at 45° over midnight navy—a geometric nod to molecular O₂.</p>
+        <div class="scale-strip">
+          <span>Vector scales</span>
+          <div class="scale-icons">
+            <img src="vectors/option_b_o2_orbital.svg" width="36" height="36" alt="36px">
+            <img src="vectors/option_b_o2_orbital.svg" width="24" height="24" alt="24px">
+            <img src="vectors/option_b_o2_orbital.svg" width="16" height="16" alt="16px">
+          </div>
+        </div>
+      </div>
+
+      <div class="logo-card" onclick="selectLogo(this, 'vectors/option_c_airflow_ribbon.svg', 'Option C — Airflow Ribbon')">
+        <div class="render-wrap"><img src="renders/option_c_airflow_ribbon.jpg" alt="Option C Airflow Ribbon"></div>
+        <span class="badge">Option C</span>
+        <h3>Airflow Ribbon</h3>
+        <p>Pure white ceramic squircle with a continuous translucent alpine-blue ribbon loop—light, airy, and unmistakably Apple-like.</p>
+        <div class="scale-strip">
+          <span>Vector scales</span>
+          <div class="scale-icons">
+            <img src="vectors/option_c_airflow_ribbon.svg" width="36" height="36" alt="36px">
+            <img src="vectors/option_c_airflow_ribbon.svg" width="24" height="24" alt="24px">
+            <img src="vectors/option_c_airflow_ribbon.svg" width="16" height="16" alt="16px">
+          </div>
+        </div>
+      </div>
+
+      <div class="logo-card" onclick="selectLogo(this, 'vectors/option_d_privacy_iris.svg', 'Option D — Privacy Iris')">
+        <div class="render-wrap"><img src="renders/option_d_privacy_iris.jpg" alt="Option D Privacy Iris"></div>
+        <span class="badge">Option D</span>
+        <h3>Privacy Iris</h3>
+        <p>Precision concentric chamfered titanium aperture arcs over anodized space-black, uniting pure air with optical privacy protection.</p>
+        <div class="scale-strip">
+          <span>Vector scales</span>
+          <div class="scale-icons">
+            <img src="vectors/option_d_privacy_iris.svg" width="36" height="36" alt="36px">
+            <img src="vectors/option_d_privacy_iris.svg" width="24" height="24" alt="24px">
+            <img src="vectors/option_d_privacy_iris.svg" width="16" height="16" alt="16px">
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <h2 class="section-title">Live Oxygen Chrome Preview (<span id="active-label">Option A — Pure Ring</span>)</h2>
+    <div class="browser-window">
+      <div class="tab-strip">
+        <div class="tab active">
+          <img id="tab-fav" src="vectors/option_a_pure_ring.svg" width="15" height="15" alt="">
+          <span>New Tab</span>
+        </div>
+        <div class="tab">
+          <span>Privacy Architecture</span>
+        </div>
+        <div class="tab-sep"></div>
+        <div class="tab">
+          <span>Release Notes</span>
+        </div>
+        <div class="new-tab-btn">+</div>
+      </div>
+      <div class="toolbar">
+        <div class="tb-btn">&#8592;</div>
+        <div class="tb-btn">&#8594;</div>
+        <div class="tb-btn">&#8635;</div>
+        <div class="omnibox" tabindex="0">
+          <span class="domain-muted">&#128274;</span>
+          <span>oxygen<span class="domain-muted">://newtab</span></span>
+        </div>
+        <div class="tb-btn">&#8943;</div>
+      </div>
+      <div class="ntp-viewport">
+        <img id="ntp-icon" class="ntp-logo" src="vectors/option_a_pure_ring.svg" alt="Oxygen">
+        <div class="ntp-wordmark">Oxygen</div>
+        <div class="ntp-tagline">Private by architecture. Calm by design.</div>
+        <div class="ntp-tiles">
+          <div class="ntp-tile"><div class="tile-dot"></div><span>Docs</span></div>
+          <div class="ntp-tile"><div class="tile-dot"></div><span>GitHub</span></div>
+          <div class="ntp-tile"><div class="tile-dot"></div><span>Mail</span></div>
+          <div class="ntp-tile"><div class="tile-dot"></div><span>Notes</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function setMode(mode) {
+      document.documentElement.setAttribute('data-theme', mode);
+      document.getElementById('btn-light').classList.toggle('active', mode === 'light');
+      document.getElementById('btn-dark').classList.toggle('active', mode === 'dark');
+    }
+
+    function selectLogo(card, svgPath, title) {
+      document.querySelectorAll('.logo-card').forEach(el => el.classList.remove('selected'));
+      card.classList.add('selected');
+      document.getElementById('tab-fav').src = svgPath;
+      document.getElementById('ntp-icon').src = svgPath;
+      document.getElementById('active-label').textContent = title;
+    }
+  </script>
+</body>
+</html>
