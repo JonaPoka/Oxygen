@@ -396,7 +396,7 @@
          }
        }
  
-@@ -31,14 +46,46 @@
+@@ -31,14 +46,45 @@
  
        body {
          align-items: center;
@@ -422,10 +422,9 @@
 +      }
 +
 +      .oxygen-emblem {
-+        border-radius: 13px;
-+        box-shadow: 0 10px 24px rgba(0, 0, 0, 0.12);
-+        height: 54px;
-+        width: 54px;
++        filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.16));
++        height: 64px;
++        width: 64px;
 +      }
 +
 +      .oxygen-wordmark {
@@ -445,36 +444,12 @@
          --most-visited-text-color: var(--ntp-theme-text-color);
          --most-visited-text-shadow: none;
        }
-@@ -50,6 +97,34 @@
+@@ -50,6 +96,10 @@
    </head>
    <body>
      <script type="module" src="strings.m.js"></script>
 +    <div class="oxygen-hero" aria-hidden="true">
-+      <svg class="oxygen-emblem" viewBox="0 0 512 512" fill="none">
-+        <defs>
-+          <linearGradient id="oxyBg" x1="0%" y1="0%" x2="100%" y2="100%">
-+            <stop offset="0%" stop-color="#2A2E36"/>
-+            <stop offset="55%" stop-color="#1C1F25"/>
-+            <stop offset="100%" stop-color="#121418"/>
-+          </linearGradient>
-+          <linearGradient id="oxyTorus" x1="18%" y1="10%" x2="82%" y2="90%">
-+            <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.90"/>
-+            <stop offset="42%" stop-color="#BAE6FD" stop-opacity="0.48"/>
-+            <stop offset="74%" stop-color="#64748B" stop-opacity="0.40"/>
-+            <stop offset="100%" stop-color="#E2E8F0" stop-opacity="0.82"/>
-+          </linearGradient>
-+          <linearGradient id="oxySpec" x1="15%" y1="5%" x2="85%" y2="95%">
-+            <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/>
-+            <stop offset="50%" stop-color="#7DD3FC" stop-opacity="0.28"/>
-+            <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.72"/>
-+          </linearGradient>
-+        </defs>
-+        <rect width="512" height="512" rx="116" fill="url(#oxyBg)"/>
-+        <rect x="4" y="4" width="504" height="504" rx="112" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="6"/>
-+        <circle cx="256" cy="256" r="126" stroke="url(#oxyTorus)" stroke-width="60"/>
-+        <circle cx="256" cy="256" r="156" stroke="url(#oxySpec)" stroke-width="3.5"/>
-+        <circle cx="256" cy="256" r="96" stroke="url(#oxySpec)" stroke-width="3" opacity="0.82"/>
-+      </svg>
++      <img class="oxygen-emblem" src="oxygen_logo.png" alt="">
 +      <div class="oxygen-wordmark">Oxygen</div>
 +    </div>
      <cr-most-visited></cr-most-visited>
@@ -611,3 +586,41 @@
    }
  }
  
+--- a/chrome/browser/resources/new_tab_page_third_party/BUILD.gn
++++ b/chrome/browser/resources/new_tab_page_third_party/BUILD.gn
+@@ -9,7 +9,10 @@
+ 
+ build_webui("build") {
+   grd_prefix = "new_tab_page_third_party"
+-  static_files = [ "new_tab_page_third_party.html" ]
++  static_files = [
++    "new_tab_page_third_party.html",
++    "oxygen_logo.png",
++  ]
+   ts_files = [ "new_tab_page_third_party.ts" ]
+ 
+   mojo_files_deps = [ "//chrome/browser/ui/webui/new_tab_page_third_party:mojo_bindings_ts__generator" ]
+--- a/chrome/browser/search/search.cc
++++ b/chrome/browser/search/search.cc
+@@ -176,7 +176,8 @@
+       return NewTabURLDetails(GURL(), NEW_TAB_URL_INCOGNITO);
+     }
+ 
+-    const bool default_is_google = DefaultSearchProviderIsGoogle(profile);
++    [[maybe_unused]] const bool default_is_google =
++        DefaultSearchProviderIsGoogle(profile);
+ 
+ #if BUILDFLAG(IS_ANDROID)
+     const bool is_desktop_android = IsWebUiNtpEnabledForDesktopAndroid();
+@@ -196,9 +197,8 @@
+       }
+     }
+ #else
+-    const GURL local_url(default_is_google
+-                             ? chrome::ChromeUINewTabPageURLAsGURL()
+-                             : GURL(chrome::kChromeUINewTabPageThirdPartyURL));
++    // Oxygen: always use the minimal Oxygen NTP, whatever the search engine.
++    const GURL local_url(chrome::kChromeUINewTabPageThirdPartyURL);
+ #endif
+     return NewTabURLDetails(local_url, NEW_TAB_URL_VALID);
+   }
