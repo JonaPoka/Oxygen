@@ -100,6 +100,12 @@ def apply_branding_overlay(source_tree: Path) -> None:
             shutil.copy2(RING_DIR / "oxygen_ring_256.png",
                          resources_dir / webui / "oxygen_logo.png")
 
+    # 7. The logo WebUI page headers (History, Settings, ...) show in dark mode
+    webui_images = source_tree / "ui" / "webui" / "resources" / "images"
+    if webui_images.exists():
+        shutil.copy2(RING_DIR / "oxygen_ring_webui.svg",
+                     webui_images / "chrome_logo_dark.svg")
+
     print(f"[oxygen-branding] Overlaid Pure Ring icons and BRANDING onto {theme_root}")
 
 
