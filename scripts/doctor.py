@@ -21,9 +21,15 @@ import winreg
 from dataclasses import dataclass
 from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-UPSTREAM_WIN_DIR = ROOT_DIR / "upstream" / "ungoogled-chromium-windows"
-UPSTREAM_CORE_DIR = UPSTREAM_WIN_DIR / "ungoogled-chromium"
+from _paths import (
+    DEFAULT_VHDX_DRIVE,
+    LOCAL_BUILD_DIR,
+    ROOT_DIR,
+    UPSTREAM_CORE_DIR,
+    UPSTREAM_WIN_DIR,
+    get_active_build_dir,
+    get_volume_filesystem,
+)
 
 # Chromium 159.x Windows SDK requirement (from build/vs_toolchain.py & upstream CI)
 REQUIRED_WINDOWS_SDK = "10.0.28000.0"
@@ -87,31 +93,52 @@ def check_versions() -> CheckResult:
 
 
 def check_workspace_disk() -> CheckResult:
-    drive = ROOT_DIR.drive or str(ROOT_DIR)
-    usage = shutil.disk_usage(ROOT_DIR)
-    free_gib = _bytes_to_gib(usage.free)
-    total_gib = _bytes_to_gib(usage.total)
+    active_build = get_active_build_dir()
+    host_fs = get_volume_filesystem(ROOT_DIR)
+    build_fs = get_volume_filesystem(active_build)
 
-    if free_gib >= WORKSPACE_RECOMMENDED_GIB:
+    # Always check underlying physical free space on workspace drive too
+    host_usage = shutil.disk_usage(ROOT_DIR)
+    host_free_gib = _bytes_to_gib(host_usage.free)
+    host_total_gib = _bytes_to_gib(host_usage.total)
+
+    if build_fs.upper() != "NTFS":
         return CheckResult(
-            f"Workspace Disk ({drive})",
-            "PASS",
-            f"{free_gib:.1f} GiB free of {total_gib:.1f} GiB (meets >={WORKSPACE_RECOMMENDED_GIB:.0f} GiB target)",
+            f"Build Filesystem ({active_build.drive or active_build})",
+            "FAIL",
+            f"Workspace is formatted as {build_fs} ({host_free_gib:.1f} GiB free). Chromium requires NTFS (exFAT 128 KB clusters waste ~75+ GiB and lack symlinks/hardlinks).",
+            r"Mount Oxygen's expandable NTFS VHDX (O:\) without reformatting E:\: powershell -ExecutionPolicy Bypass -File scripts\mount_build_disk.ps1",
         )
-    if free_gib >= WORKSPACE_LOWDISK_MIN_GIB:
+
+    build_usage = shutil.disk_usage(active_build)
+    effective_free_gib = min(host_free_gib, _bytes_to_gib(build_usage.free))
+
+    label = (
+        f"Build Disk ({active_build} NTFS VHDX on {ROOT_DIR.drive} {host_fs})"
+        if active_build == DEFAULT_VHDX_DRIVE
+        else f"Workspace Disk ({ROOT_DIR.drive} NTFS)"
+    )
+
+    if effective_free_gib >= WORKSPACE_RECOMMENDED_GIB:
         return CheckResult(
-            f"Workspace Disk ({drive})",
+            label,
+            "PASS",
+            f"{effective_free_gib:.1f} GiB effective NTFS capacity available ({host_free_gib:.1f} GiB physical free on {ROOT_DIR.drive} / {host_total_gib:.1f} GiB)",
+        )
+    if effective_free_gib >= WORKSPACE_LOWDISK_MIN_GIB:
+        return CheckResult(
+            label,
             "WARN",
-            f"{free_gib:.1f} GiB free of {total_gib:.1f} GiB (tight; standard build needs ~{WORKSPACE_RECOMMENDED_GIB:.0f}+ GiB)",
+            f"{effective_free_gib:.1f} GiB effective NTFS capacity (tight; standard build needs ~{WORKSPACE_RECOMMENDED_GIB:.0f}+ GiB)",
             "Use `--tarball --low-disk` when building, or free an extra 25-35 GiB for comfortable incremental rebuilds.",
         )
-    shortfall_low = WORKSPACE_LOWDISK_MIN_GIB - free_gib
-    shortfall_std = WORKSPACE_RECOMMENDED_GIB - free_gib
+    shortfall_low = WORKSPACE_LOWDISK_MIN_GIB - effective_free_gib
+    shortfall_std = WORKSPACE_RECOMMENDED_GIB - effective_free_gib
     return CheckResult(
-        f"Workspace Disk ({drive})",
+        label,
         "WARN",
-        f"{free_gib:.1f} GiB free of {total_gib:.1f} GiB (below {WORKSPACE_LOWDISK_MIN_GIB:.0f} GiB low-disk floor / {WORKSPACE_RECOMMENDED_GIB:.0f} GiB recommended)",
-        f"Free at least ~{shortfall_low:.0f}-15 GiB for `--tarball --low-disk` (~80-90 GiB free), or ~{shortfall_std:.0f}+ GiB (~110+ GiB free) for standard PGO builds + incremental dev.",
+        f"{effective_free_gib:.1f} GiB free (below {WORKSPACE_LOWDISK_MIN_GIB:.0f} GiB low-disk floor / {WORKSPACE_RECOMMENDED_GIB:.0f} GiB recommended)",
+        f"Free at least ~{shortfall_low:.0f}-15 GiB for `--tarball --low-disk`, or ~{shortfall_std:.0f}+ GiB for standard PGO builds.",
     )
 
 

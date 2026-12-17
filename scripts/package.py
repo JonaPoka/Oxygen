@@ -16,8 +16,7 @@ import shutil
 import sys
 from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-UPSTREAM_CORE_DIR = ROOT_DIR / "upstream" / "ungoogled-chromium-windows" / "ungoogled-chromium"
+from _paths import LOCAL_BUILD_DIR, ROOT_DIR, UPSTREAM_CORE_DIR, get_active_build_dir
 
 sys.path.insert(0, str(UPSTREAM_CORE_DIR / "utils"))
 import filescfg  # type: ignore  # noqa: E402
@@ -47,8 +46,10 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    build_dir = ROOT_DIR / "build"
-    src_dir = build_dir / "src"
+    active_build = get_active_build_dir()
+    output_dir = LOCAL_BUILD_DIR
+    output_dir.mkdir(parents=True, exist_ok=True)
+    src_dir = active_build / "src"
     build_outputs = src_dir / "out" / "Default"
     if not build_outputs.exists():
         raise FileNotFoundError(f"Build output directory does not exist: {build_outputs}")
@@ -59,7 +60,7 @@ def main() -> int:
 
     installer_src = build_outputs / "mini_installer.exe"
     if installer_src.exists():
-        installer_dst = build_dir / f"oxygen_{oxy_ver}_chromium-{chr_ver}_installer_{cpu}.exe"
+        installer_dst = output_dir / f"oxygen_{oxy_ver}_chromium-{chr_ver}_installer_{cpu}.exe"
         shutil.copy2(installer_src, installer_dst)
         print(f"[oxygen-package] Created installer: {installer_dst}")
 
@@ -68,7 +69,7 @@ def main() -> int:
     if committime_file.exists():
         timestamp = int(committime_file.read_text(encoding=ENCODING).strip())
 
-    zip_dst = build_dir / f"oxygen_{oxy_ver}_chromium-{chr_ver}_windows_{cpu}.zip"
+    zip_dst = output_dir / f"oxygen_{oxy_ver}_chromium-{chr_ver}_windows_{cpu}.zip"
     excluded_files = {
         Path("mini_installer.exe"),
         Path("mini_installer_exe_version.rc"),

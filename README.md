@@ -18,7 +18,8 @@ E:\OxygenBrowser\
 │   ├── privacy\                    # Hardened defaults, anti-fingerprinting, network isolation
 │   └── ui\                         # Browser UI & privacy controls
 ├── scripts\
-│   ├── doctor.py                   # Pre-flight disk space & toolchain readiness check
+│   ├── mount_build_disk.ps1        # Creates/mounts the 4 KB NTFS build VHDX at O:\
+│   ├── doctor.py                   # Pre-flight disk space, NTFS & toolchain readiness check
 │   ├── build.py                    # Staged build orchestrator (with C: protection & --low-disk)
 │   ├── patches.py                  # Apply, verify, reverse, or inspect Oxygen patches
 │   └── package.py                  # Package Oxygen installer (.exe) and portable (.zip)
@@ -33,9 +34,12 @@ E:\OxygenBrowser\
 
 All scripts run using the local Python 3.12 virtual environment on `E:` (`.venv`) and automatically redirect `TEMP`, `TMP`, `PIP_CACHE_DIR`, and `CARGO_HOME` to `E:\OxygenBrowser\build\tmp` so `C:` is never filled during builds.
 
-### 1. Check Environment & Disk Space
+### 1. Mount NTFS Build Disk (`O:\`) & Check Environment
+
+Because `E:\` is formatted as `exFAT` (128 KB clusters), Oxygen stores the Chromium source and Ninja build directory inside a dynamically-expanding **4 KB NTFS `.vhdx`** (`E:\OxygenBrowser\build\oxygen_ntfs.vhdx`) mounted at `O:\`. Re-run `mount_build_disk.ps1` after a Windows reboot to re-attach `O:\`:
 
 ```powershell
+powershell -ExecutionPolicy Bypass -File scripts\mount_build_disk.ps1
 .\.venv\Scripts\python.exe scripts\doctor.py
 ```
 

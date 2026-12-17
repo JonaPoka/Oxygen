@@ -23,9 +23,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-UPSTREAM_WIN_DIR = ROOT_DIR / "upstream" / "ungoogled-chromium-windows"
-UPSTREAM_CORE_DIR = UPSTREAM_WIN_DIR / "ungoogled-chromium"
+from _paths import (
+    LOCAL_BUILD_DIR,
+    ROOT_DIR,
+    UPSTREAM_CORE_DIR,
+    UPSTREAM_WIN_DIR,
+    get_active_build_dir,
+    get_volume_filesystem,
+)
 
 def _load_oxygen_patches_module():
     spec = importlib.util.spec_from_file_location(
@@ -41,12 +46,66 @@ def _load_oxygen_patches_module():
 apply_oxygen_patches = _load_oxygen_patches_module().apply_oxygen_patches
 
 sys.path.insert(0, str(UPSTREAM_CORE_DIR / "utils"))
+import _extraction  # type: ignore  # noqa: E402
 import domain_substitution  # type: ignore  # noqa: E402
 import downloads  # type: ignore  # noqa: E402
 import patches as uc_patches  # type: ignore  # noqa: E402
 import prune_binaries  # type: ignore  # noqa: E402
 from _common import ENCODING, USE_REGISTRY, ExtractorEnum, get_logger  # type: ignore  # noqa: E402
 sys.path.pop(0)
+
+
+def _install_nonadmin_7z_tar_extractor() -> None:
+    """
+    Allows 7-Zip tar extraction to succeed without Administrator elevation on
+    Windows when an archive contains Unix symlinks (which Chromium does not use
+    on Windows; see _extraction._extract_tar_with_python).
+    """
+    symlink_err_prefix = (
+        "ERROR: Cannot create symbolic link : A required privilege is not held by the client. : "
+    )
+
+    def _safe_extract_tar_with_7z(binary, archive_path, output_dir, relative_to):
+        if relative_to is not None and (output_dir / relative_to).exists():
+            raise FileExistsError(f"Temporary unpacking directory already exists: {output_dir / relative_to}")
+        cmd1 = (str(binary), "x", str(archive_path), "-so")
+        cmd2 = (str(binary), "x", "-si", "-snld", "-aoa", "-ttar", f"-o{output_dir}")
+        proc1 = subprocess.Popen(cmd1, stdout=subprocess.PIPE)
+        proc2 = subprocess.Popen(
+            cmd2, stdin=proc1.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace"
+        )
+        assert proc1.stdout is not None
+        proc1.stdout.close()
+        stdout_data, stderr_data = proc2.communicate()
+        proc1.wait()
+
+        if proc1.returncode != 0:
+            get_logger().error("7z outer decompression failed (%s)", proc1.returncode)
+            raise ChildProcessError(proc1.returncode)
+
+        if proc2.returncode != 0:
+            err_lines = [ln.strip() for ln in (stderr_data or "").splitlines() if ln.strip().startswith("ERROR:")]
+            if proc2.returncode == 2 and err_lines and all(ln.startswith(symlink_err_prefix) for ln in err_lines):
+                for ln in err_lines:
+                    stub = Path(ln[len(symlink_err_prefix):].strip())
+                    if stub.exists() and not stub.is_dir() and stub.stat().st_size == 0:
+                        stub.unlink(missing_ok=True)
+                get_logger().info(
+                    "Ignored %d Unix symlink(s) during non-admin 7-Zip extraction of %s",
+                    len(err_lines),
+                    Path(archive_path).name,
+                )
+            else:
+                get_logger().error("7z inner tar extraction failed (%s): %s", proc2.returncode, stderr_data)
+                get_logger().debug("stdout: %s", stdout_data)
+                raise ChildProcessError(proc2.returncode)
+
+        _extraction._process_relative_to(output_dir, relative_to)
+
+    _extraction._extract_tar_with_7z = _safe_extract_tar_with_7z
+
+
+_install_nonadmin_7z_tar_extractor()
 
 PATCH_BIN_RELPATH = Path("third_party/git/usr/bin/patch.exe")
 
@@ -109,9 +168,9 @@ def build_filtered_downloads_ini(target_arch: str, low_disk: bool, out_ini: Path
 
     skip_sections: list[str] = []
     if target_arch == "x64":
-        skip_sections = ["rust-x86", "rust-arm"]
+        skip_sections = ["rust-x86", "rust-arm", "go-arm64"]
     elif target_arch == "x86":
-        skip_sections = ["rust-arm"]
+        skip_sections = ["rust-arm", "go-arm64"]
     elif target_arch == "arm64":
         skip_sections = ["rust-x86"]
 
@@ -218,7 +277,7 @@ def stage_prepare(args: argparse.Namespace, build_dir: Path, source_tree: Path, 
         shutil.rmtree(downloads_cache, ignore_errors=True)
 
     # Assemble Rust toolchain inside build/src/third_party/rust-toolchain
-    populate_rust_toolchain(source_tree)
+    populate_rust_toolchain(source_tree, cleanup_staging=args.low_disk)
 
     # Apply patches: 1) ungoogled-chromium -> 2) ungoogled-chromium-windows -> 3) Oxygen
     patch_bin = source_tree / PATCH_BIN_RELPATH
@@ -259,7 +318,7 @@ def stage_prepare(args: argparse.Namespace, build_dir: Path, source_tree: Path, 
     )
 
 
-def populate_rust_toolchain(source_tree: Path) -> None:
+def populate_rust_toolchain(source_tree: Path, cleanup_staging: bool = False) -> None:
     host_is_64bit = sys.maxsize > 2 ** 32
     rust_dst = source_tree / "third_party" / "rust-toolchain"
     rust_x64 = source_tree / "third_party" / "rust-toolchain-x64"
@@ -292,7 +351,12 @@ def populate_rust_toolchain(source_tree: Path) -> None:
 
     flag_file.parent.mkdir(parents=True, exist_ok=True)
     with open(flag_file, "w", encoding=ENCODING) as fh:
-        subprocess.run([str(rust_x64 / "rustc" / "bin" / "rustc.exe"), "--version"], stdout=fh, check=True)
+        subprocess.run([str(rust_dst / "bin" / "rustc.exe"), "--version"], stdout=fh, check=True)
+
+    if cleanup_staging:
+        for staging_dir in (rust_x64, rust_x86, rust_arm, rust_x64_dev):
+            if staging_dir.exists():
+                shutil.rmtree(staging_dir, ignore_errors=True)
 
 
 def compose_args_gn(args: argparse.Namespace, source_tree: Path) -> str:
@@ -464,9 +528,16 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    build_dir = ROOT_DIR / "build"
+    build_dir = get_active_build_dir()
+    fs_type = get_volume_filesystem(build_dir)
+    if fs_type.upper() != "NTFS":
+        raise RuntimeError(
+            f"Active build directory {build_dir} is on {fs_type}, not NTFS! "
+            r"Run `powershell -ExecutionPolicy Bypass -File scripts\mount_build_disk.ps1` first."
+        )
     source_tree = build_dir / "src"
     downloads_cache = build_dir / "download_cache"
+    get_logger().info("Active NTFS build root: %s", build_dir)
 
     tmp_dir = configure_isolated_temp_dirs(build_dir)
     get_logger().info("Redirected TEMP/TMP/PIP/CARGO caches to %s (protecting C: drive)", tmp_dir)

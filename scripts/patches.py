@@ -15,10 +15,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+from _paths import ROOT_DIR, get_active_build_dir
+
 PATCHES_DIR = ROOT_DIR / "patches"
 SERIES_FILE = PATCHES_DIR / "series"
-DEFAULT_SRC_DIR = ROOT_DIR / "build" / "src"
+DEFAULT_SRC_DIR = get_active_build_dir() / "src"
 STATE_FILE_NAME = ".oxygen_applied_patches"
 
 
