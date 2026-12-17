@@ -1,0 +1,19 @@
+# Adapted from ungoogled-chromium-windows (BSD-3-Clause).
+name: Build stage
+description: >-
+  Runs one time-limited part of the Oxygen build. Resumes from the previous
+  stage's artifact, and either uploads the unfinished build tree for the next
+  stage or, when the build finishes, the installer and portable zip.
+inputs:
+  finished:
+    description: Whether an earlier stage already finished the build
+    required: true
+  from_artifact:
+    description: Whether to resume from the previous stage's build tree
+    required: true
+outputs:
+  finished:
+    description: Whether the build is finished
+runs:
+  using: node24
+  main: index.js

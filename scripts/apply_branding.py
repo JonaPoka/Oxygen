@@ -100,6 +100,12 @@ def apply_branding_overlay(source_tree: Path) -> None:
             shutil.copy2(RING_DIR / "oxygen_ring_256.png",
                          resources_dir / webui / "oxygen_logo.png")
 
+    # Logos of the search engines offered during onboarding
+    ntp_dir = resources_dir / "new_tab_page_third_party"
+    if ntp_dir.exists():
+        for logo in (BRANDING_DIR / "search_engines").glob("engine_*.png"):
+            shutil.copy2(logo, ntp_dir / logo.name)
+
     # 7. The logo WebUI page headers (History, Settings, ...) show in dark mode
     webui_images = source_tree / "ui" / "webui" / "resources" / "images"
     if webui_images.exists():
