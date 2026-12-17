@@ -116,6 +116,7 @@ def unapply_oxygen_patches(source_tree: Path) -> None:
                 "-p1",
                 "--ignore-whitespace",
                 "-R",
+                "--remove-empty-files",
                 "-i",
                 str(patch_path),
                 "-d",

@@ -1,0 +1,669 @@
+--- a/components/user_data_importer/common/importer_type.h
++++ b/components/user_data_importer/common/importer_type.h
+@@ -28,6 +28,7 @@
+ #if BUILDFLAG(IS_WIN)
+   TYPE_EDGE = 6,
+ #endif
++  TYPE_CHROMIUM_FAMILY = 7,  // Chrome, Brave, Edge (Chromium), Opera, Vivaldi
+ };
+ 
+ }  // namespace user_data_importer
+--- a/chrome/common/importer/profile_import_process_param_traits_macros.h
++++ b/chrome/common/importer/profile_import_process_param_traits_macros.h
+@@ -20,15 +20,9 @@
+ #undef IPC_MESSAGE_EXPORT
+ #define IPC_MESSAGE_EXPORT
+ 
+-#if BUILDFLAG(IS_WIN)
+ IPC_ENUM_TRAITS_MIN_MAX_VALUE(user_data_importer::ImporterType,
+                               user_data_importer::TYPE_UNKNOWN,
+-                              user_data_importer::TYPE_EDGE)
+-#else
+-IPC_ENUM_TRAITS_MIN_MAX_VALUE(user_data_importer::ImporterType,
+-                              user_data_importer::TYPE_UNKNOWN,
+-                              user_data_importer::TYPE_BOOKMARKS_FILE)
+-#endif
++                              user_data_importer::TYPE_CHROMIUM_FAMILY)
+ 
+ IPC_ENUM_TRAITS_MIN_MAX_VALUE(user_data_importer::ImportItem,
+                               user_data_importer::NONE,
+--- a/chrome/browser/importer/importer_uma.cc
++++ b/chrome/browser/importer/importer_uma.cc
+@@ -25,6 +25,7 @@
+ #if BUILDFLAG(IS_WIN)
+   IMPORTER_METRICS_EDGE = 7,
+ #endif
++  IMPORTER_METRICS_CHROMIUM_FAMILY = 8,
+ 
+   // Insert new values here. Never remove any existing values, as this enum is
+   // used to bucket a UMA histogram, and removing values breaks that.
+@@ -59,6 +60,9 @@
+     case user_data_importer::TYPE_BOOKMARKS_FILE:
+       metrics_type = IMPORTER_METRICS_BOOKMARKS_FILE;
+       break;
++    case user_data_importer::TYPE_CHROMIUM_FAMILY:
++      metrics_type = IMPORTER_METRICS_CHROMIUM_FAMILY;
++      break;
+   }
+ 
+   // Note: This leaks memory, which is the expected behavior as the factory
+--- a/chrome/browser/importer/importer_list.cc
++++ b/chrome/browser/importer/importer_list.cc
+@@ -6,10 +6,16 @@
+ 
+ #include <stdint.h>
+ 
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
+ #include "base/functional/bind.h"
++#include "base/json/json_reader.h"
++#include "base/path_service.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "base/task/task_traits.h"
+ #include "base/task/thread_pool.h"
+ #include "base/threading/scoped_blocking_call.h"
++#include "base/values.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/shell_integration.h"
+ #include "chrome/common/importer/firefox_importer_utils.h"
+@@ -66,6 +72,160 @@
+   } else {
+     DetectEdgeProfiles(profiles);
+     DetectIEProfiles(profiles);
++  }
++}
++
++void DetectChromiumFamilyProfiles(
++    std::vector<user_data_importer::SourceProfile>* profiles) {
++  base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
++                                                base::BlockingType::MAY_BLOCK);
++
++  base::FilePath local_app_data;
++  base::FilePath roaming_app_data;
++  base::PathService::Get(base::DIR_LOCAL_APP_DATA, &local_app_data);
++  base::PathService::Get(base::DIR_ROAMING_APP_DATA, &roaming_app_data);
++
++  struct BrowserCandidate {
++    const char16_t* display_name;
++    base::FilePath user_data_root;
++    bool single_profile_root;
++  };
++
++  std::vector<BrowserCandidate> candidates;
++  if (!local_app_data.empty()) {
++    candidates.push_back(
++        {u"Google Chrome",
++         local_app_data.Append(FILE_PATH_LITERAL("Google\\Chrome\\User Data")),
++         false});
++    candidates.push_back(
++        {u"Brave",
++         local_app_data.Append(
++             FILE_PATH_LITERAL("BraveSoftware\\Brave-Browser\\User Data")),
++         false});
++    candidates.push_back(
++        {u"Microsoft Edge",
++         local_app_data.Append(FILE_PATH_LITERAL("Microsoft\\Edge\\User Data")),
++         false});
++    candidates.push_back(
++        {u"Vivaldi",
++         local_app_data.Append(FILE_PATH_LITERAL("Vivaldi\\User Data")),
++         false});
++    candidates.push_back(
++        {u"Chromium",
++         local_app_data.Append(FILE_PATH_LITERAL("Chromium\\User Data")),
++         false});
++  }
++  if (!roaming_app_data.empty()) {
++    candidates.push_back(
++        {u"Opera",
++         roaming_app_data.Append(
++             FILE_PATH_LITERAL("Opera Software\\Opera Stable")),
++         true});
++    candidates.push_back(
++        {u"Opera GX",
++         roaming_app_data.Append(
++             FILE_PATH_LITERAL("Opera Software\\Opera GX Stable")),
++         true});
++  }
++
++  auto compute_services = [](const base::FilePath& profile_dir) -> uint16_t {
++    uint16_t services = user_data_importer::NONE;
++    if (base::PathExists(profile_dir.Append(FILE_PATH_LITERAL("Bookmarks")))) {
++      services |= user_data_importer::FAVORITES;
++    }
++    if (base::PathExists(profile_dir.Append(FILE_PATH_LITERAL("History")))) {
++      services |= user_data_importer::HISTORY;
++    }
++    if (base::PathExists(profile_dir.Append(FILE_PATH_LITERAL("Web Data")))) {
++      services |= user_data_importer::AUTOFILL_FORM_DATA;
++    }
++    return services;
++  };
++
++  for (const auto& candidate : candidates) {
++    if (!base::DirectoryExists(candidate.user_data_root)) {
++      continue;
++    }
++
++    if (candidate.single_profile_root) {
++      // Modern Opera may either store Default/ inside Opera Stable or directly
++      // at the root of Opera Stable.
++      base::FilePath prof_dir =
++          candidate.user_data_root.Append(FILE_PATH_LITERAL("Default"));
++      if (!base::DirectoryExists(prof_dir)) {
++        prof_dir = candidate.user_data_root;
++      }
++      uint16_t services = compute_services(prof_dir);
++      if (services != user_data_importer::NONE) {
++        user_data_importer::SourceProfile sp;
++        sp.importer_name = candidate.display_name;
++        sp.importer_type = user_data_importer::TYPE_CHROMIUM_FAMILY;
++        sp.source_path = prof_dir;
++        sp.services_supported = services;
++        profiles->push_back(std::move(sp));
++      }
++      continue;
++    }
++
++    // Multi-profile Chromium User Data directory: inspect Local State
++    // profile.info_cache first, falling back to Default/.
++    bool added_any = false;
++    std::string local_state_json;
++    base::FilePath local_state_path =
++        candidate.user_data_root.Append(FILE_PATH_LITERAL("Local State"));
++    if (base::ReadFileToString(local_state_path, &local_state_json)) {
++      std::optional<base::Value> parsed = base::JSONReader::Read(
++          local_state_json, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
++      if (parsed && parsed->is_dict()) {
++        const base::DictValue* profile_dict =
++            parsed->GetDict().FindDict("profile");
++        const base::DictValue* info_cache =
++            profile_dict ? profile_dict->FindDict("info_cache") : nullptr;
++        if (info_cache) {
++          for (const auto [dir_key, meta_val] : *info_cache) {
++            base::FilePath prof_dir =
++                candidate.user_data_root.AppendASCII(dir_key);
++            uint16_t services = compute_services(prof_dir);
++            if (services == user_data_importer::NONE) {
++              continue;
++            }
++            std::u16string prof_label;
++            if (meta_val.is_dict()) {
++              if (const std::string* name =
++                      meta_val.GetDict().FindString("name")) {
++                prof_label = base::UTF8ToUTF16(*name);
++              }
++            }
++            user_data_importer::SourceProfile sp;
++            sp.importer_name =
++                (info_cache->size() > 1 && !prof_label.empty())
++                    ? std::u16string(candidate.display_name) + u" — " +
++                          prof_label
++                    : std::u16string(candidate.display_name);
++            sp.profile = prof_label;
++            sp.importer_type = user_data_importer::TYPE_CHROMIUM_FAMILY;
++            sp.source_path = prof_dir;
++            sp.services_supported = services;
++            profiles->push_back(std::move(sp));
++            added_any = true;
++          }
++        }
++      }
++    }
++
++    if (!added_any) {
++      base::FilePath default_dir =
++          candidate.user_data_root.Append(FILE_PATH_LITERAL("Default"));
++      uint16_t services = compute_services(default_dir);
++      if (services != user_data_importer::NONE) {
++        user_data_importer::SourceProfile sp;
++        sp.importer_name = candidate.display_name;
++        sp.importer_type = user_data_importer::TYPE_CHROMIUM_FAMILY;
++        sp.source_path = default_dir;
++        sp.services_supported = services;
++        profiles->push_back(std::move(sp));
++      }
++    }
+   }
+ }
+ 
+@@ -170,10 +330,12 @@
+ #if BUILDFLAG(IS_WIN)
+   if (shell_integration::IsFirefoxDefaultBrowser()) {
+     DetectFirefoxProfiles(locale, &profiles);
++    DetectChromiumFamilyProfiles(&profiles);
+     DetectBuiltinWindowsProfiles(&profiles);
+   } else {
++    DetectChromiumFamilyProfiles(&profiles);
++    DetectFirefoxProfiles(locale, &profiles);
+     DetectBuiltinWindowsProfiles(&profiles);
+-    DetectFirefoxProfiles(locale, &profiles);
+   }
+ #elif BUILDFLAG(IS_MAC)
+   if (shell_integration::IsFirefoxDefaultBrowser()) {
+--- a/chrome/utility/BUILD.gn
++++ b/chrome/utility/BUILD.gn
+@@ -96,6 +96,8 @@
+     sources += [
+       "importer/bookmarks_file_importer.cc",
+       "importer/bookmarks_file_importer.h",
++      "importer/chromium_profile_importer.cc",
++      "importer/chromium_profile_importer.h",
+       "importer/external_process_importer_bridge.cc",
+       "importer/external_process_importer_bridge.h",
+       "importer/importer.cc",
+--- a/chrome/utility/importer/importer_creator.cc
++++ b/chrome/utility/importer/importer_creator.cc
+@@ -7,6 +7,7 @@
+ #include "base/notreached.h"
+ #include "build/build_config.h"
+ #include "chrome/utility/importer/bookmarks_file_importer.h"
++#include "chrome/utility/importer/chromium_profile_importer.h"
+ #include "chrome/utility/importer/firefox_importer.h"
+ 
+ #if BUILDFLAG(IS_WIN)
+@@ -36,6 +37,8 @@
+ #endif
+     case user_data_importer::TYPE_BOOKMARKS_FILE:
+       return new BookmarksFileImporter();
++    case user_data_importer::TYPE_CHROMIUM_FAMILY:
++      return new ChromiumProfileImporter();
+ #if !BUILDFLAG(IS_CHROMEOS)
+     case user_data_importer::TYPE_FIREFOX:
+       return new FirefoxImporter();
+--- /dev/null
++++ b/chrome/utility/importer/chromium_profile_importer.h
+@@ -0,0 +1,37 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_UTILITY_IMPORTER_CHROMIUM_PROFILE_IMPORTER_H_
++#define CHROME_UTILITY_IMPORTER_CHROMIUM_PROFILE_IMPORTER_H_
++
++#include <stdint.h>
++
++#include "base/files/file_path.h"
++#include "chrome/utility/importer/importer.h"
++
++// Imports Bookmarks, Browsing History, and Autofill Form Data from any
++// Chromium-based browser profile directory (Google Chrome, Brave, Microsoft
++// Edge, Opera, Opera GX, Vivaldi, or Chromium).
++class ChromiumProfileImporter : public Importer {
++ public:
++  ChromiumProfileImporter();
++  ChromiumProfileImporter(const ChromiumProfileImporter&) = delete;
++  ChromiumProfileImporter& operator=(const ChromiumProfileImporter&) = delete;
++
++  // Importer:
++  void StartImport(const user_data_importer::SourceProfile& source_profile,
++                   uint16_t items,
++                   ImporterBridge* bridge) override;
++
++ private:
++  ~ChromiumProfileImporter() override;
++
++  void ImportBookmarks();
++  void ImportHistory();
++  void ImportAutofillFormData();
++
++  base::FilePath source_path_;
++};
++
++#endif  // CHROME_UTILITY_IMPORTER_CHROMIUM_PROFILE_IMPORTER_H_
+--- /dev/null
++++ b/chrome/utility/importer/chromium_profile_importer.cc
+@@ -0,0 +1,353 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/utility/importer/chromium_profile_importer.h"
++
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/containers/span.h"
++#include "base/files/file.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/files/scoped_temp_dir.h"
++#include "base/json/json_reader.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/time/time.h"
++#include "base/values.h"
++#include "chrome/common/importer/importer_autofill_form_data_entry.h"
++#include "chrome/common/importer/importer_bridge.h"
++#include "chrome/grit/generated_resources.h"
++#include "components/user_data_importer/common/imported_bookmark_entry.h"
++#include "components/user_data_importer/common/importer_data_types.h"
++#include "components/user_data_importer/common/importer_url_row.h"
++#include "sql/database.h"
++#include "sql/statement.h"
++#include "url/gurl.h"
++
++namespace {
++
++// Uses an existing registered SQL DatabaseTag from sql/histograms.xml (Oxygen
++// strips UMA telemetry; Tag is compile-time validated via consteval).
++inline constexpr sql::Database::Tag kChromiumImporterDbTag{"FirefoxImporter"};
++
++bool IsImportableURL(const GURL& url) {
++  if (!url.is_valid()) {
++    return false;
++  }
++  const char* const kBlockedSchemes[] = {"chrome", "chrome-extension", "edge",
++                                         "brave",  "opera",            "vivaldi",
++                                         "about",  "devtools"};
++  for (const char* scheme : kBlockedSchemes) {
++    if (url.SchemeIs(scheme)) {
++      return false;
++    }
++  }
++  return true;
++}
++
++// Copies a SQLite database (and optional -wal/-journal sidecars) using full
++// read/write/delete sharing flags so importing succeeds even while the source
++// browser (Chrome, Brave, Edge, Opera) is actively running.
++bool CopySharedSqliteFile(const base::FilePath& src_db,
++                          const base::FilePath& dst_db) {
++  auto copy_one = [](const base::FilePath& src,
++                     const base::FilePath& dst) -> bool {
++    uint32_t flags = base::File::FLAG_OPEN | base::File::FLAG_READ;
++#if BUILDFLAG(IS_WIN)
++    flags |= base::File::FLAG_WIN_SHARE_DELETE;
++#endif
++    base::File in_file(src, flags);
++    if (!in_file.IsValid()) {
++      return false;
++    }
++    base::File out_file(
++        dst, base::File::FLAG_CREATE_ALWAYS | base::File::FLAG_WRITE);
++    if (!out_file.IsValid()) {
++      return false;
++    }
++
++    std::vector<uint8_t> buffer(64 * 1024);
++    while (true) {
++      std::optional<size_t> bytes_read = in_file.ReadAtCurrentPos(buffer);
++      if (!bytes_read.has_value()) {
++        return false;
++      }
++      if (bytes_read.value() == 0) {
++        break;
++      }
++      if (!out_file.WriteAtCurrentPosAndCheck(
++              base::span(buffer).first(bytes_read.value()))) {
++        return false;
++      }
++    }
++    return true;
++  };
++
++  if (!copy_one(src_db, dst_db)) {
++    return false;
++  }
++  for (const auto* suffix :
++       {FILE_PATH_LITERAL("-wal"), FILE_PATH_LITERAL("-journal")}) {
++    base::FilePath src_side(src_db.value() + suffix);
++    if (base::PathExists(src_side)) {
++      copy_one(src_side, base::FilePath(dst_db.value() + suffix));
++    }
++  }
++  return true;
++}
++
++base::Time ParseChromeTimestampMicros(const std::string* str_val) {
++  if (!str_val) {
++    return base::Time::Now();
++  }
++  int64_t micros = 0;
++  if (!base::StringToInt64(*str_val, &micros) || micros <= 0) {
++    return base::Time::Now();
++  }
++  return base::Time::FromDeltaSinceWindowsEpoch(base::Microseconds(micros));
++}
++
++void CollectBookmarksFromNode(
++    const base::DictValue& node,
++    bool in_toolbar,
++    std::vector<std::u16string>& current_path,
++    std::vector<user_data_importer::ImportedBookmarkEntry>& out_entries) {
++  const std::string* type = node.FindString("type");
++  const std::string* name_utf8 = node.FindString("name");
++  const std::u16string title =
++      name_utf8 ? base::UTF8ToUTF16(*name_utf8) : std::u16string();
++
++  if (type && *type == "url") {
++    const std::string* url_str = node.FindString("url");
++    if (!url_str) {
++      return;
++    }
++    GURL url(*url_str);
++    if (!IsImportableURL(url)) {
++      return;
++    }
++    user_data_importer::ImportedBookmarkEntry entry;
++    entry.in_toolbar = in_toolbar;
++    entry.is_folder = false;
++    entry.url = std::move(url);
++    entry.path = current_path;
++    entry.title = title;
++    entry.creation_time = ParseChromeTimestampMicros(node.FindString("date_added"));
++    out_entries.push_back(std::move(entry));
++    return;
++  }
++
++  const base::ListValue* children = node.FindList("children");
++  if (!children) {
++    return;
++  }
++
++  if (children->empty() && !current_path.empty()) {
++    user_data_importer::ImportedBookmarkEntry empty_folder;
++    empty_folder.in_toolbar = in_toolbar;
++    empty_folder.is_folder = true;
++    empty_folder.path = current_path;
++    empty_folder.title = title;
++    empty_folder.creation_time =
++        ParseChromeTimestampMicros(node.FindString("date_added"));
++    out_entries.push_back(std::move(empty_folder));
++    return;
++  }
++
++  for (const base::Value& child : *children) {
++    if (!child.is_dict()) {
++      continue;
++    }
++    const base::DictValue& child_dict = child.GetDict();
++    const std::string* child_type = child_dict.FindString("type");
++    if (child_type && *child_type == "folder") {
++      const std::string* folder_name = child_dict.FindString("name");
++      current_path.push_back(
++          folder_name ? base::UTF8ToUTF16(*folder_name) : u"Folder");
++      CollectBookmarksFromNode(child_dict, in_toolbar, current_path,
++                               out_entries);
++      current_path.pop_back();
++    } else {
++      CollectBookmarksFromNode(child_dict, in_toolbar, current_path,
++                               out_entries);
++    }
++  }
++}
++
++}  // namespace
++
++ChromiumProfileImporter::ChromiumProfileImporter() = default;
++
++ChromiumProfileImporter::~ChromiumProfileImporter() = default;
++
++void ChromiumProfileImporter::StartImport(
++    const user_data_importer::SourceProfile& source_profile,
++    uint16_t items,
++    ImporterBridge* bridge) {
++  bridge_ = bridge;
++  source_path_ = source_profile.source_path;
++
++  bridge_->NotifyStarted();
++
++  if ((items & user_data_importer::HISTORY) && !cancelled()) {
++    bridge_->NotifyItemStarted(user_data_importer::HISTORY);
++    ImportHistory();
++    bridge_->NotifyItemEnded(user_data_importer::HISTORY);
++  }
++
++  if ((items & user_data_importer::FAVORITES) && !cancelled()) {
++    bridge_->NotifyItemStarted(user_data_importer::FAVORITES);
++    ImportBookmarks();
++    bridge_->NotifyItemEnded(user_data_importer::FAVORITES);
++  }
++
++  if ((items & user_data_importer::AUTOFILL_FORM_DATA) && !cancelled()) {
++    bridge_->NotifyItemStarted(user_data_importer::AUTOFILL_FORM_DATA);
++    ImportAutofillFormData();
++    bridge_->NotifyItemEnded(user_data_importer::AUTOFILL_FORM_DATA);
++  }
++
++  bridge_->NotifyEnded();
++}
++
++void ChromiumProfileImporter::ImportBookmarks() {
++  base::FilePath bookmarks_file =
++      source_path_.Append(FILE_PATH_LITERAL("Bookmarks"));
++  std::string raw_json;
++  if (!base::ReadFileToString(bookmarks_file, &raw_json)) {
++    return;
++  }
++
++  std::optional<base::Value> parsed =
++      base::JSONReader::Read(raw_json, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
++  if (!parsed || !parsed->is_dict()) {
++    return;
++  }
++
++  const base::DictValue* roots = parsed->GetDict().FindDict("roots");
++  if (!roots) {
++    return;
++  }
++
++  std::vector<user_data_importer::ImportedBookmarkEntry> bookmarks;
++  if (const base::DictValue* bar = roots->FindDict("bookmark_bar")) {
++    std::vector<std::u16string> path;
++    CollectBookmarksFromNode(*bar, /*in_toolbar=*/true, path, bookmarks);
++  }
++  for (const char* other_root : {"other", "synced"}) {
++    if (const base::DictValue* node = roots->FindDict(other_root)) {
++      std::vector<std::u16string> path;
++      CollectBookmarksFromNode(*node, /*in_toolbar=*/false, path, bookmarks);
++    }
++  }
++
++  if (!bookmarks.empty() && !cancelled()) {
++    bridge_->AddBookmarks(
++        bookmarks, bridge_->GetLocalizedString(IDS_BOOKMARK_GROUP));
++  }
++}
++
++void ChromiumProfileImporter::ImportHistory() {
++  base::FilePath history_src =
++      source_path_.Append(FILE_PATH_LITERAL("History"));
++  if (!base::PathExists(history_src)) {
++    return;
++  }
++
++  base::ScopedTempDir temp_dir;
++  if (!temp_dir.CreateUniqueTempDir()) {
++    return;
++  }
++  base::FilePath temp_db =
++      temp_dir.GetPath().Append(FILE_PATH_LITERAL("HistoryCopy"));
++  if (!CopySharedSqliteFile(history_src, temp_db)) {
++    return;
++  }
++
++  sql::Database db(sql::DatabaseOptions(), kChromiumImporterDbTag);
++  if (!db.Open(temp_db)) {
++    return;
++  }
++
++  sql::Statement stmt(db.GetUniqueStatement(
++      "SELECT url, title, visit_count, typed_count, last_visit_time, hidden "
++      "FROM urls WHERE hidden = 0 ORDER BY last_visit_time DESC LIMIT 10000"));
++  if (!stmt.is_valid()) {
++    return;
++  }
++
++  std::vector<user_data_importer::ImporterURLRow> rows;
++  while (stmt.Step() && !cancelled()) {
++    GURL url(stmt.ColumnString(0));
++    if (!IsImportableURL(url)) {
++      continue;
++    }
++    user_data_importer::ImporterURLRow row(std::move(url));
++    row.title = stmt.ColumnString16(1);
++    row.visit_count = stmt.ColumnInt(2);
++    row.typed_count = stmt.ColumnInt(3);
++    row.last_visit = base::Time::FromDeltaSinceWindowsEpoch(
++        base::Microseconds(stmt.ColumnInt64(4)));
++    row.hidden = stmt.ColumnInt(5) == 1;
++    rows.push_back(std::move(row));
++  }
++
++  if (!rows.empty() && !cancelled()) {
++    bridge_->SetHistoryItems(rows, user_data_importer::VISIT_SOURCE_BROWSED);
++  }
++}
++
++void ChromiumProfileImporter::ImportAutofillFormData() {
++  base::FilePath web_data_src =
++      source_path_.Append(FILE_PATH_LITERAL("Web Data"));
++  if (!base::PathExists(web_data_src)) {
++    return;
++  }
++
++  base::ScopedTempDir temp_dir;
++  if (!temp_dir.CreateUniqueTempDir()) {
++    return;
++  }
++  base::FilePath temp_db =
++      temp_dir.GetPath().Append(FILE_PATH_LITERAL("WebDataCopy"));
++  if (!CopySharedSqliteFile(web_data_src, temp_db)) {
++    return;
++  }
++
++  sql::Database db(sql::DatabaseOptions(), kChromiumImporterDbTag);
++  if (!db.Open(temp_db)) {
++    return;
++  }
++
++  if (!db.DoesTableExist("autofill")) {
++    return;
++  }
++
++  sql::Statement stmt(db.GetUniqueStatement(
++      "SELECT name, value, count, date_created, date_last_used FROM autofill "
++      "LIMIT 5000"));
++  if (!stmt.is_valid()) {
++    return;
++  }
++
++  std::vector<ImporterAutofillFormDataEntry> entries;
++  while (stmt.Step() && !cancelled()) {
++    ImporterAutofillFormDataEntry entry;
++    entry.name = stmt.ColumnString16(0);
++    entry.value = stmt.ColumnString16(1);
++    entry.times_used = stmt.ColumnInt(2);
++    entry.first_used = base::Time::FromSecondsSinceUnixEpoch(
++        static_cast<double>(stmt.ColumnInt64(3)));
++    entry.last_used = base::Time::FromSecondsSinceUnixEpoch(
++        static_cast<double>(stmt.ColumnInt64(4)));
++    entries.push_back(std::move(entry));
++  }
++
++  if (!entries.empty() && !cancelled()) {
++    bridge_->SetAutofillFormData(entries);
++  }
++}
