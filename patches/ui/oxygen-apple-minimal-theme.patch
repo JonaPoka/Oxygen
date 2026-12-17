@@ -812,6 +812,34 @@
  
    if (suggestion_view_->iph_link_view()->GetVisible()) {
      views::FocusRing::Get(suggestion_view_->iph_link_view())->Refresh();
+--- a/ui/webui/resources/cr_components/searchbox/searchbox_match.css
++++ b/ui/webui/resources/cr_components/searchbox/searchbox_match.css
+@@ -72,9 +72,9 @@
+ }
+ 
+ :host(:not([is-lens-searchbox_])) .container:not(.actions) {
+-  margin-inline-end: 16px;
+-  border-start-end-radius: 24px;
+-  border-end-end-radius: 24px;
++  /* Oxygen: evenly rounded rows, inset from both edges of the popup. */
++  margin-inline: 6px;
++  border-radius: 10px;
+ }
+ 
+ :host-context([has-secondary-side]):host-context([can-show-secondary-side]) .container:not(.actions) {
+@@ -142,10 +142,8 @@
+   width: var(--searchbox-match-focus-indicator-width_);
+ }
+ 
+-/* Focus indicator only shown for vertically rendered matches. */
+-:host-context(.vertical):host(:is(:focus-visible, [selected]:not(:focus-within))) #focusIndicator:not(.selected-within) {
+-  display: block;
+-}
++/* Oxygen marks the selected row with its background alone, so the focus
++ * indicator bar stays hidden. */
+ 
+ :host-context(cr-searchbox-match:-webkit-any(:focus-within, [selected])) #icon {
+   --color-searchbox-search-icon-background:
 --- a/chrome/browser/ui/views/toolbar/toolbar_button.cc
 +++ b/chrome/browser/ui/views/toolbar/toolbar_button.cc
 @@ -166,7 +166,7 @@
@@ -1187,7 +1215,7 @@
        }
  
        html[has-custom-background] {
-@@ -29,28 +70,837 @@
+@@ -29,28 +70,906 @@
              url(chrome://theme/IDR_THEME_NTP_BACKGROUND@2x?$i18n{themeId}) 2x);
        }
  
@@ -1196,6 +1224,9 @@
 +      }
 +
        body {
+-        align-items: center;
+-        display: flex;
+-        height: 100vh;
 +        margin: 0;
 +        min-height: 100vh;
 +      }
@@ -1234,9 +1265,8 @@
 +
 +      /* Landing page */
 +      .home {
-         align-items: center;
-         display: flex;
--        height: 100vh;
++        align-items: center;
++        display: flex;
 +        flex-direction: column;
 +        gap: 44px;
 +        min-height: 100vh;
@@ -1541,6 +1571,67 @@
 +      .theme[aria-checked="true"] .preview,
 +      .theme:focus-visible .preview {
 +        box-shadow: 0 0 0 2px var(--ox-ice-ring), 0 0 0 7px var(--ox-ice-glow);
++      }
++
++      /* Search engine picker */
++      .engines {
++        display: grid;
++        gap: 10px;
++        grid-template-columns: repeat(3, 1fr);
++      }
++
++      .engine {
++        align-items: center;
++        animation: rise-in 420ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
++        animation-delay: calc(var(--i, 0) * 40ms);
++        background: var(--ox-glass-tile);
++        border: 1px solid var(--ox-hairline);
++        border-radius: 16px;
++        color: var(--ox-ink-2);
++        cursor: pointer;
++        display: flex;
++        flex-direction: column;
++        gap: 10px;
++        outline: none;
++        padding: 16px 8px 13px;
++        transition: background-color 160ms ease, border-color 200ms ease,
++            box-shadow 240ms ease, color 200ms ease,
++            transform 220ms cubic-bezier(0.2, 0.9, 0.25, 1);
++      }
++
++      .engine:hover {
++        background: var(--ox-glass-tile-hover);
++        transform: translateY(-2px);
++      }
++
++      .engine[aria-checked="true"],
++      .engine:focus-visible {
++        border-color: var(--ox-ice-ring);
++        box-shadow: 0 0 0 4px var(--ox-ice-glow);
++        color: var(--ox-ink);
++      }
++
++      .engine-mark {
++        align-items: center;
++        background: var(--ox-ice-fill);
++        border-radius: 12px;
++        display: flex;
++        font-size: 16px;
++        font-weight: 650;
++        height: 40px;
++        justify-content: center;
++        transition: background-color 220ms ease, color 220ms ease;
++        width: 40px;
++      }
++
++      .engine[aria-checked="true"] .engine-mark {
++        background: var(--ox-cta);
++        color: var(--ox-cta-ink);
++      }
++
++      .engine-name {
++        font-size: 13px;
++        font-weight: 550;
 +      }
 +
 +      /* Importer */
@@ -1955,6 +2046,7 @@
 +        <div class="dots" aria-hidden="true">
 +          <span class="dot active"></span>
 +          <span class="dot"></span>
++          <span class="dot"></span>
 +        </div>
 +
 +        <div class="stage">
@@ -1987,6 +2079,13 @@
 +                <span class="theme-name">Match System</span>
 +              </button>
 +            </div>
++          </section>
++
++          <section id="searchStep" class="step" hidden>
++            <h1>Pick your search engine</h1>
++            <p class="lede">Used for searches from the address bar</p>
++            <div id="engineList" class="engines" role="radiogroup"
++                aria-label="Search engine"></div>
 +          </section>
 +
 +          <section id="importStep" class="step" hidden>
@@ -2039,7 +2138,7 @@
    </body>
 --- a/chrome/browser/resources/new_tab_page_third_party/new_tab_page_third_party.ts
 +++ b/chrome/browser/resources/new_tab_page_third_party/new_tab_page_third_party.ts
-@@ -2,31 +2,450 @@
+@@ -2,31 +2,508 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
  
@@ -2049,7 +2148,7 @@
 -import {skColorToRgba} from 'chrome://resources/js/color_utils.js';
 -
 +
-+import type {Bookmark, ImportableBrowser, Theme} from './new_tab_page_third_party.mojom-webui.js';
++import type {Bookmark, ImportableBrowser, SearchEngine, Theme} from './new_tab_page_third_party.mojom-webui.js';
  import {browserProxyFactory} from './new_tab_page_third_party.mojom-webui.js';
  
 -
@@ -2169,19 +2268,21 @@
 +
 +// Onboarding
 +
-+type Step = 'theme'|'import'|'done';
-+const STEP_ORDER: Step[] = ['theme', 'import', 'done'];
++type Step = 'theme'|'search'|'import'|'done';
++const STEP_ORDER: Step[] = ['theme', 'search', 'import', 'done'];
 +type Kind = 'favorites'|'history'|'autofill'|'passwords';
 +
 +const onboarding = getElement<HTMLElement>('onboarding');
 +const steps: Record<Step, HTMLElement> = {
 +  theme: getElement('themeStep'),
++  search: getElement('searchStep'),
 +  import: getElement('importStep'),
 +  done: getElement('doneStep'),
 +};
 +const dots = Array.from(onboarding.querySelectorAll<HTMLElement>('.dot'));
 +const themeButtons =
 +    Array.from(onboarding.querySelectorAll<HTMLButtonElement>('.theme'));
++const engineList = getElement<HTMLElement>('engineList');
 +const browserList = getElement<HTMLElement>('browserList');
 +const importLede = getElement<HTMLElement>('importLede');
 +const kindsElement = getElement<HTMLElement>('kinds');
@@ -2196,6 +2297,8 @@
 +
 +let currentStep: Step = 'theme';
 +let currentThemeId = '';
++let engines: SearchEngine[] = [];
++let selectedEngineId = 0;
 +// Null while the browser is still looking for other browsers.
 +let browsers: ImportableBrowser[]|null = null;
 +let selectedBrowser: ImportableBrowser|null = null;
@@ -2245,7 +2348,7 @@
 +  dots.forEach(
 +      (dot, index) => dot.classList.toggle('active', index === activeDot));
 +  setButtonHidden(skipButton, next === 'done');
-+  setButtonHidden(backButton, next !== 'import');
++  setButtonHidden(backButton, next === 'theme' || next === 'done');
 +  setButtonHidden(continueButton, next === 'done');
 +
 +  const shift = forward ? 24 : -24;
@@ -2266,6 +2369,43 @@
 +        ],
 +        {duration: 380, easing: 'cubic-bezier(0.2, 0.9, 0.25, 1)'});
 +  }
++}
++
++function markSelectedEngine() {
++  engineList.querySelectorAll('.engine').forEach((card, index) => {
++    card.setAttribute(
++        'aria-checked', String(engines[index]?.id === selectedEngineId));
++  });
++}
++
++function selectEngine(id: number) {
++  selectedEngineId = id;
++  markSelectedEngine();
++  handler.setSearchEngine(id);
++}
++
++function renderEngines() {
++  engineList.replaceChildren(...engines.map((engine, index) => {
++    const card = document.createElement('button');
++    card.type = 'button';
++    card.className = 'engine';
++    card.setAttribute('role', 'radio');
++    card.style.setProperty('--i', String(index));
++
++    const mark = document.createElement('span');
++    mark.className = 'engine-mark';
++    mark.setAttribute('aria-hidden', 'true');
++    mark.textContent = engine.name.charAt(0);
++
++    const name = document.createElement('span');
++    name.className = 'engine-name';
++    name.textContent = engine.name;
++
++    card.append(mark, name);
++    card.addEventListener('click', () => selectEngine(engine.id));
++    return card;
++  }));
++  markSelectedEngine();
 +}
 +
 +function createSkeleton(): HTMLElement {
@@ -2479,9 +2619,17 @@
 +}
 +
 +skipButton.addEventListener('click', closeOnboarding);
-+backButton.addEventListener('click', () => void showStep('theme'));
++backButton.addEventListener('click', () => {
++  void showStep(currentStep === 'import' ? 'search' : 'theme');
++});
 +continueButton.addEventListener('click', () => {
 +  if (currentStep === 'theme') {
++    void showStep('search');
++  } else if (currentStep === 'search') {
++    // Applies the preselected engine if the user didn't click one.
++    if (selectedEngineId) {
++      handler.setSearchEngine(selectedEngineId);
++    }
 +    void showStep('import');
 +  } else if (currentStep === 'import') {
 +    void importSelectedBrowser();
@@ -2498,6 +2646,15 @@
 +  markSelectedTheme(currentThemeId);
 +  renderBrowsers();
 +  onboarding.hidden = false;
++
++  // Keep the current engine if it's one of ours, else suggest the first one.
++  const searchEngines = await handler.getSearchEngines();
++  engines = searchEngines.engines;
++  selectedEngineId =
++      engines.some(engine => engine.id === searchEngines.defaultId) ?
++      searchEngines.defaultId :
++      (engines[0]?.id ?? 0);
++  renderEngines();
 +
 +  // Look for other browsers while the user picks a theme.
 +  browsers = (await handler.detectBrowsers()).browsers;
@@ -2529,13 +2686,14 @@
  }
  
  # Full implementation target.
-@@ -68,8 +76,18 @@
+@@ -68,8 +76,20 @@
    # through the ColorProvider, exactly like the first-party WebUI NTP.
    if (!is_android) {
      deps += [
 +      "//chrome/browser:browser_process",
 +      "//chrome/browser/bookmarks",
 +      "//chrome/browser/importer",
++      "//chrome/browser/search_engines",
 +      "//chrome/browser/ui:browser_window_header",
 +      "//chrome/browser/ui/browser_window",
 +      "//chrome/browser/ui/select_file_policy",
@@ -2543,6 +2701,7 @@
 +      "//chrome/browser/ui/webui:fileicon_source",
        "//chrome/browser/ui/webui/util",
 +      "//components/bookmarks/browser",
++      "//components/search_engines",
 +      "//components/user_data_importer/common",
 +      "//ui/shell_dialogs",
      ]
@@ -2558,7 +2717,7 @@
  
  // A generic theme.
  struct Theme {
-@@ -27,6 +28,32 @@
+@@ -27,6 +28,39 @@
    most_visited.mojom.MostVisitedTheme most_visited;
  };
  
@@ -2582,6 +2741,13 @@
 +  string current_theme_id;
 +};
 +
++// A search engine offered during onboarding.
++struct SearchEngine {
++  // The engine's prepopulate ID.
++  int32 id;
++  string name;
++};
++
 +// A bookmark shown under the logo on the new tab page.
 +struct Bookmark {
 +  string title;
@@ -2591,7 +2757,7 @@
  // Used by the WebUI page to bootstrap bidirectional communication.
  interface PageHandlerFactory {
    // The WebUI page's |BrowserProxy| singleton calls this method when the page
-@@ -39,10 +66,40 @@
+@@ -39,10 +73,47 @@
  interface PageHandler {
    // Called to update the theme.
    UpdateTheme();
@@ -2602,6 +2768,13 @@
 +
 +  // Loads whether onboarding was completed and the active theme ID.
 +  GetOnboardingState() => (OnboardingState state);
++
++  // The search engines offered during onboarding, and the prepopulate ID of
++  // the current default (0 if it isn't one of them).
++  GetSearchEngines() => (array<SearchEngine> engines, int32 default_id);
++
++  // Makes one of the engines from GetSearchEngines() the default.
++  SetSearchEngine(int32 id);
 +
 +  // Looks for other browsers installed on this PC that Oxygen can import from.
 +  DetectBrowsers() => (array<ImportableBrowser> browsers);
@@ -2677,13 +2850,15 @@
  #endif
        public ui::NativeThemeObserver {
   public:
-@@ -51,8 +72,25 @@
+@@ -51,8 +72,27 @@
  
    // new_tab_page_third_party::mojom::PageHandler:
    void UpdateTheme() override;
 +  void UpdateBookmarks() override;
 +  void GetOnboardingState(GetOnboardingStateCallback callback) override;
 +  void DetectBrowsers(DetectBrowsersCallback callback) override;
++  void GetSearchEngines(GetSearchEnginesCallback callback) override;
++  void SetSearchEngine(int32_t id) override;
 +  void SetOxygenTheme(const std::string& theme_id) override;
 +  void ImportBrowserData(int32_t browser_index,
 +                         bool history,
@@ -2703,7 +2878,7 @@
    // ThemeServiceObserver:
    void OnThemeChanged() override;
  
-@@ -65,6 +103,30 @@
+@@ -65,6 +105,30 @@
    // recreated during a theme switch. By observing the ColorProvider, we can
    // ensure the theme is updated when the Activity is recreated.
    void OnColorProviderChanged() override;
@@ -2734,7 +2909,7 @@
  #endif
    void NotifyAboutTheme();
  
-@@ -79,6 +141,22 @@
+@@ -79,6 +143,22 @@
    // first-party NewTabPageHandler does.
    base::ScopedObservation<ui::NativeTheme, ui::NativeThemeObserver>
        native_theme_observation_{this};
@@ -2759,10 +2934,11 @@
    // These are located at the end of the list of member variables to ensure the
 --- a/chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party_handler.cc
 +++ b/chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party_handler.cc
-@@ -4,7 +4,21 @@
+@@ -4,7 +4,22 @@
  
  #include "chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party_handler.h"
  
++#include <algorithm>
 +#include <optional>
 +#include <string>
 +#include <utility>
@@ -2781,12 +2957,15 @@
  #include "build/build_config.h"
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/themes/theme_properties.h"
-@@ -21,9 +35,102 @@
+@@ -21,9 +36,116 @@
  #include "ui/native_theme/native_theme.h"
  
  #if !BUILDFLAG(IS_ANDROID)
 +#include "chrome/browser/bookmarks/bookmark_model_factory.h"
 +#include "chrome/browser/browser_process.h"
++#include "chrome/browser/search_engines/template_url_service_factory.h"
++#include "components/search_engines/template_url.h"
++#include "components/search_engines/template_url_service.h"
 +#include "chrome/browser/importer/external_process_importer_host.h"
 +#include "chrome/browser/importer/importer_list.h"
 +#include "chrome/browser/importer/importer_uma.h"
@@ -2853,6 +3032,17 @@
 +// Bookmarks bar entries shown under the logo.
 +constexpr size_t kMaxNewTabBookmarks = 12;
 +
++// Privacy-respecting search engines offered during onboarding, in order, by
++// prepopulate ID (stable IDs from prepopulated_engines.json).
++struct OnboardingSearchEngine {
++  int id;
++  const char* name;
++};
++constexpr OnboardingSearchEngine kOnboardingSearchEngines[] = {
++    {92, "DuckDuckGo"}, {109, "Brave Search"}, {113, "Startpage"},
++    {94, "Qwant"},      {103, "Mojeek"},       {101, "Ecosia"},
++};
++
 +// The browser name without the " — <profile>" suffix that multi-profile
 +// browsers get in their importer name; the page shows the profile separately.
 +std::string GetBrowserDisplayName(
@@ -2885,7 +3075,7 @@
  
  NewTabPageThirdPartyHandler::NewTabPageThirdPartyHandler(
      mojo::PendingReceiver<new_tab_page_third_party::mojom::PageHandler>
-@@ -33,6 +140,11 @@
+@@ -33,6 +155,11 @@
      content::WebContents* web_contents)
      : profile_(profile),
        web_contents_(web_contents),
@@ -2897,7 +3087,7 @@
        page_{std::move(pending_page)},
        receiver_{this, std::move(pending_page_handler)} {
    // Listen for theme installation.
-@@ -40,15 +152,240 @@
+@@ -40,15 +167,281 @@
  #if BUILDFLAG(IS_ANDROID)
    native_theme_observation_.Observe(ui::NativeTheme::GetInstanceForNativeUi());
    Observe(web_contents);
@@ -2936,6 +3126,47 @@
 +#else
 +  bookmarks_requested_ = true;
 +  SendBookmarks();
++#endif
++}
++
++void NewTabPageThirdPartyHandler::GetSearchEngines(
++    GetSearchEnginesCallback callback) {
++#if BUILDFLAG(IS_ANDROID)
++  std::move(callback).Run({}, 0);
++#else
++  std::vector<new_tab_page_third_party::mojom::SearchEnginePtr> engines;
++  for (const OnboardingSearchEngine& entry : kOnboardingSearchEngines) {
++    auto engine = new_tab_page_third_party::mojom::SearchEngine::New();
++    engine->id = entry.id;
++    engine->name = entry.name;
++    engines.push_back(std::move(engine));
++  }
++
++  int32_t default_id = 0;
++  if (const TemplateURLService* service =
++          TemplateURLServiceFactory::GetForProfile(profile_)) {
++    if (const TemplateURL* engine = service->GetDefaultSearchProvider()) {
++      default_id = engine->prepopulate_id();
++    }
++  }
++  std::move(callback).Run(std::move(engines), default_id);
++#endif
++}
++
++void NewTabPageThirdPartyHandler::SetSearchEngine(int32_t id) {
++#if !BUILDFLAG(IS_ANDROID)
++  // Only the engines offered on the page can be picked from it.
++  if (std::ranges::none_of(kOnboardingSearchEngines,
++                           [id](const OnboardingSearchEngine& entry) {
++                             return entry.id == id;
++                           })) {
++    receiver_.ReportBadMessage("Unknown search engine");
++    return;
++  }
++  if (TemplateURLService* service =
++          TemplateURLServiceFactory::GetForProfile(profile_)) {
++    service->SetUserSelectedDefaultSearchProviderByPrepopulateId(id);
++  }
 +#endif
 +}
 +
@@ -3138,7 +3369,7 @@
  }
  
  void NewTabPageThirdPartyHandler::OnThemeChanged() {
-@@ -63,6 +400,171 @@
+@@ -63,6 +456,171 @@
  #if BUILDFLAG(IS_ANDROID)
  void NewTabPageThirdPartyHandler::OnColorProviderChanged() {
    NotifyAboutTheme();
@@ -3310,7 +3541,7 @@
  }
  #endif  // BUILDFLAG(IS_ANDROID)
  
-@@ -76,6 +578,7 @@
+@@ -76,6 +634,7 @@
        color_utils::IsDark(most_visited->background_color);
    theme->text_color = color_provider.GetColor(kColorNewTabPageText);
    most_visited->is_dark = !color_utils::IsDark(theme->text_color);

@@ -1,71 +1,104 @@
-# Oxygen Browser
+<p align="center">
+  <img src="branding/icons/ring/oxygen_ring_256.png" width="112" alt="Oxygen">
+</p>
 
-**Oxygen** is a privacy-focused desktop web browser built as a clean, modular overlay on top of [ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium) and [ungoogled-chromium-windows](https://github.com/ungoogled-software/ungoogled-chromium-windows).
+<h1 align="center">Oxygen</h1>
 
-Rather than checking a ~30 GB Chromium source tree directly into Git, Oxygen maintains an overlay architecture (GN flags, Quilt patch series, branding assets, extra binary pruning, and domain substitution lists) layered over pinned upstream submodules. This keeps the repository lightweight (< 50 MB) and makes rebasing onto new Chromium security updates fast and predictable.
+<p align="center">A calm, privacy-focused browser built on
+<a href="https://github.com/ungoogled-software/ungoogled-chromium">ungoogled-chromium</a>.</p>
 
-## Repository Layout
+> **Status:** early alpha, Windows only. The privacy switches in the Oxygen
+> menu are saved but not enforced yet: ad blocking and fingerprinting
+> protection are the next things being built.
 
-```text
-E:\OxygenBrowser\
-├── branding\                       # Oxygen product branding metadata & future icons/assets
-│   └── BRANDING
-├── flags\
-│   └── oxygen.gn                   # Oxygen GN build flags (overrides upstream flags)
-├── patches\                        # Quilt-compatible patch overlay applied after upstream
-│   ├── series                      # Ordered list of Oxygen patches
-│   ├── branding\                   # Product identity, installer, UI strings
-│   ├── privacy\                    # Hardened defaults, anti-fingerprinting, network isolation
-│   └── ui\                         # Browser UI & privacy controls
-├── scripts\
-│   ├── mount_build_disk.ps1        # Creates/mounts the 4 KB NTFS build VHDX at O:\
-│   ├── doctor.py                   # Pre-flight disk space, NTFS & toolchain readiness check
-│   ├── build.py                    # Staged build orchestrator (with C: protection & --low-disk)
-│   ├── patches.py                  # Apply, verify, reverse, or inspect Oxygen patches
-│   └── package.py                  # Package Oxygen installer (.exe) and portable (.zip)
-├── upstream\
-│   └── ungoogled-chromium-windows\ # Pinned upstream Windows & core ungoogled-chromium submodules
-├── domain_substitution.oxygen.list # Additional Oxygen domain substitutions
-├── pruning.oxygen.list             # Additional Oxygen binary pruning rules
-└── oxygen_version.txt              # Oxygen release version
-```
+## What's inside
 
-## Quick Start
+- **Frost design.** Obsidian Dark and Ceramic White themes, floating tabs, a
+  centered address bar, and glass-and-ice accents instead of Chrome's blue.
+- **A quiet new tab page.** The Oxygen ring and your bookmarks, nothing else.
+- **First-run setup.** Pick a theme and a privacy-respecting search engine
+  (DuckDuckGo, Brave Search, Startpage, Qwant, Mojeek, Ecosia), then import
+  bookmarks, history and autofill from Chrome, Brave, Edge, Vivaldi, Opera or
+  Firefox. Installed browsers are found automatically.
+- **The Oxygen menu.** The ring next to the address bar opens per-site and
+  global switches for ad blocking, tracker blocking, fingerprinting protection
+  and tracking-link cleaning.
+- **Oxygen all the way through.** The browser runs as `oxygen.exe`, internal
+  pages show as `oxygen://settings` and friends, and the interface says Oxygen
+  instead of Chrome. The user agent still reports Chrome, so websites keep
+  working and Oxygen doesn't stand out to fingerprinting.
+- **Everything ungoogled-chromium removes stays removed:** no Google services,
+  no telemetry, no background requests to Google.
 
-All scripts run using the local Python 3.12 virtual environment on `E:` (`.venv`) and automatically redirect `TEMP`, `TMP`, `PIP_CACHE_DIR`, and `CARGO_HOME` to `E:\OxygenBrowser\build\tmp` so `C:` is never filled during builds.
+## How the repository works
 
-### 1. Mount NTFS Build Disk (`O:\`) & Check Environment
+Oxygen doesn't contain Chromium's ~30 GB source tree. It pins
+[ungoogled-chromium-windows](https://github.com/ungoogled-software/ungoogled-chromium-windows)
+as a submodule, and the build script downloads Chromium, applies
+ungoogled-chromium's patches, then layers Oxygen on top:
 
-Because `E:\` is formatted as `exFAT` (128 KB clusters), Oxygen stores the Chromium source and Ninja build directory inside a dynamically-expanding **4 KB NTFS `.vhdx`** (`E:\OxygenBrowser\build\oxygen_ntfs.vhdx`) mounted at `O:\`. Re-run `mount_build_disk.ps1` after a Windows reboot to re-attach `O:\`:
+| Path | What it holds |
+| --- | --- |
+| `patches/` | Oxygen's patch series (`series` lists the order): branding, UI, importer, privacy menu |
+| `branding/` | Product name and logo assets; `scripts/apply_branding.py` copies them into the tree |
+| `flags/oxygen.gn` | GN build flags added after upstream's |
+| `pruning.oxygen.list`, `domain_substitution.oxygen.list` | Extra pruning and domain substitution |
+| `scripts/` | Build, patch and packaging tools |
+| `upstream/` | Pinned ungoogled-chromium-windows (and ungoogled-chromium) |
+
+## Building on Windows
+
+You need:
+
+- Windows 10 or 11, x64, with 16 GB of RAM (32 GB recommended)
+- About 100 GB free on an **NTFS** drive
+- Visual Studio 2026 with *Desktop development with C++* and the ATL/MFC
+  components
+- Windows SDK 10.0.28000 with Debugging Tools
+- Python 3.11 or newer, Git and 7-Zip
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\mount_build_disk.ps1
+git clone --recurse-submodules https://github.com/JonaPoka/Oxygen.git
+cd Oxygen
+py -3.12 -m venv .venv
+.\.venv\Scripts\pip install -r requirements.txt
+
+# Checks disk space, Visual Studio, the SDK and long-path support.
 .\.venv\Scripts\python.exe scripts\doctor.py
+
+# Downloads Chromium, applies all patches and builds. Takes hours.
+.\.venv\Scripts\python.exe scripts\build.py --tarball --low-disk -j 14
 ```
 
-### 2. Fetch, Patch, Configure, and Compile
-
-- **Space-optimized build (`~75–85 GB` peak on `E:`)** — uses the `0.91 GB` lite tarball (`chrome_pgo_phase=0`), skips unused x86/arm64 Rust downloads, and purges `build\download_cache` before compilation:
-  ```powershell
-  .\.venv\Scripts\python.exe scripts\build.py --tarball --low-disk -j 14
-  ```
-
-- **Full PGO official build (`~95–115 GB` peak on `E:`)**:
-  ```powershell
-  .\.venv\Scripts\python.exe scripts\build.py -j 14
-  ```
-
-- **Incremental development stages** (after initial `--stage prepare` and `--stage configure`):
-  ```powershell
-  # Re-generate out\Default\args.gn after editing flags\oxygen.gn:
-  .\.venv\Scripts\python.exe scripts\build.py --stage configure --tarball
-
-  # Fast incremental compile of chrome.exe only:
-  .\.venv\Scripts\python.exe scripts\build.py --stage compile --targets chrome -j 14
-  ```
-
-### 3. Package Portable `.zip` & Installer `.exe`
+The browser ends up in `build\src\out\Default\oxygen.exe`. After a change,
+rebuild only what changed with:
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\package.py
+.\.venv\Scripts\python.exe scripts\build.py --stage compile --targets chrome -j 14
 ```
+
+`scripts\package.py` makes the installer and a portable zip.
+
+**exFAT drives:** Chromium's tree needs NTFS. On an exFAT drive,
+`scripts\mount_build_disk.ps1` creates an expanding NTFS virtual disk next to
+the repository and mounts it as `O:` (it asks for administrator rights), and
+the scripts build there automatically.
+
+## Changing Oxygen's patches
+
+Edit files directly in `build\src`, then regenerate the patches:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\export_patches.py
+```
+
+The exporter diffs each file against its pristine copy in
+`build\tmp\orig_backup`. Before editing an upstream file for the first time,
+copy it there at the same relative path and add it to the matching list in
+`scripts\export_patches.py`. `scripts\patches.py status` shows which patches
+are applied.
+
+## License
+
+Oxygen is released under the [BSD-3-Clause license](LICENSE), like Chromium
+and ungoogled-chromium, whose code the patches modify.
