@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Oxygen Browser — Patch Exporter
+
+Regenerates Oxygen's UI, importer, and privacy-menu patches from the edited
+source tree (`<build>/src`), diffing each file against its pristine copy in
+`<build>/tmp/orig_backup` (the file as it is after the ungoogled-chromium
+patches, before any Oxygen patch).
+
+Before editing an upstream file for the first time, copy it into orig_backup
+at the same relative path, and add it to the right list below. Files that a
+patch creates have no backup and are exported as new files.
+
+The branding patch is not regenerated here: its string edits were produced by
+a one-off rebranding pass.
+"""
+
+from __future__ import annotations
+
+import difflib
+import sys
+from pathlib import Path
+
+from _paths import ROOT_DIR, get_active_build_dir
+
+BUILD_DIR = get_active_build_dir()
+SRC = BUILD_DIR / "src"
+ORIG = BUILD_DIR / "tmp" / "orig_backup"
+PATCHES = ROOT_DIR / "patches"
+
+# toolbar_view.cc is edited by two patches: these lines insert the Oxygen
+# button and belong to the privacy menu; the rest of the file's changes are
+# the theme's.
+TOOLBAR_VIEW = "chrome/browser/ui/views/toolbar/toolbar_view.cc"
+MENU_LINES = (
+    '#include "chrome/browser/ui/views/toolbar/oxygen_button.h"\n',
+    "    oxygen_button_ = AddChildView(std::make_unique<OxygenButton>(browser_));\n",
+)
+
+THEME = [
+    "ui/color/sys_color_mixer.cc",
+    "chrome/browser/ui/color/material_chrome_color_mixer.cc",
+    "chrome/browser/ui/color/material_tab_strip_color_mixer.cc",
+    "chrome/browser/ui/color/material_new_tab_page_color_mixer.cc",
+    "chrome/browser/ui/color/win/native_chrome_color_mixer_win.cc",
+    "ui/views/layout/layout_provider.cc",
+    "chrome/browser/ui/layout_constants.cc",
+    "chrome/browser/ui/tabs/tab_style.cc",
+    "chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc",
+    "chrome/browser/ui/views/tabs/tab_strip_control_button.cc",
+    "chrome/browser/ui/views/location_bar/location_bar_view.cc",
+    "chrome/browser/ui/views/omnibox/omnibox_result_view.cc",
+    "chrome/browser/ui/views/toolbar/toolbar_button.cc",
+    TOOLBAR_VIEW,
+    "chrome/browser/history/top_sites_factory.cc",
+    "chrome/browser/ui/bookmarks/bookmark_bar_controller.cc",
+    "chrome/browser/ui/pdf/infobar/pdf_infobar_controller.cc",
+    "chrome/browser/search/search.cc",
+    "chrome/browser/resources/new_tab_page_incognito_guest/incognito_and_guest_tab.css",
+    "chrome/browser/resources/new_tab_page_third_party/BUILD.gn",
+    "chrome/browser/resources/new_tab_page_third_party/new_tab_page_third_party.html",
+    "chrome/browser/resources/new_tab_page_third_party/new_tab_page_third_party.ts",
+    "chrome/browser/ui/webui/new_tab_page_third_party/BUILD.gn",
+    "chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party.mojom",
+    "chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party_handler.h",
+    "chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party_handler.cc",
+    "chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party_ui.cc",
+]
+
+IMPORTER = [
+    "components/user_data_importer/common/importer_type.h",
+    "chrome/common/importer/profile_import_process_param_traits_macros.h",
+    "chrome/browser/importer/importer_uma.cc",
+    "chrome/browser/importer/importer_list.cc",
+    "chrome/utility/BUILD.gn",
+    "chrome/utility/importer/importer_creator.cc",
+    "chrome/utility/importer/chromium_profile_importer.h",
+    "chrome/utility/importer/chromium_profile_importer.cc",
+]
+
+MENU = [
+    "chrome/browser/oxygen/privacy/BUILD.gn",
+    "chrome/browser/oxygen/privacy/oxygen_privacy_prefs.h",
+    "chrome/browser/oxygen/privacy/oxygen_privacy_prefs.cc",
+    "chrome/browser/prefs/BUILD.gn",
+    "chrome/browser/prefs/browser_prefs.cc",
+    "chrome/app/theme/theme_resources.grd",
+    "chrome/browser/ui/views/toolbar/BUILD.gn",
+    "chrome/browser/ui/views/toolbar/toolbar_view.h",
+    TOOLBAR_VIEW,
+    "chrome/browser/ui/views/toolbar/oxygen_button.h",
+    "chrome/browser/ui/views/toolbar/oxygen_button.cc",
+    "chrome/browser/ui/views/toolbar/oxygen_menu_view.h",
+    "chrome/browser/ui/views/toolbar/oxygen_menu_view.cc",
+]
+
+
+def read_lines(path: Path) -> list[str]:
+    if not path.exists():
+        return []
+    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    return text.splitlines(keepends=True)
+
+
+def without_menu_lines(lines: list[str]) -> list[str]:
+    stripped = [line for line in lines if line not in MENU_LINES]
+    if len(lines) - len(stripped) != len(MENU_LINES):
+        raise SystemExit(f"Expected the Oxygen button lines in {TOOLBAR_VIEW}")
+    return stripped
+
+
+def unified_diff(rel: str, before: list[str], after: list[str],
+                 is_new: bool) -> str:
+    if before == after:
+        raise SystemExit(f"No changes in {rel}; drop it from its patch list.")
+    text = "".join(
+        difflib.unified_diff(before, after,
+                             fromfile="/dev/null" if is_new else f"a/{rel}",
+                             tofile=f"b/{rel}"))
+    return text if text.endswith("\n") else text + "\n"
+
+
+def export(name: str, files: list[str], layer: str) -> None:
+    chunks = []
+    for rel in files:
+        current = read_lines(SRC / rel)
+        original_path = ORIG / rel
+        if rel == TOOLBAR_VIEW:
+            base = without_menu_lines(current)
+            if layer == "menu":
+                chunks.append(unified_diff(rel, base, current, False))
+            else:
+                chunks.append(
+                    unified_diff(rel, read_lines(original_path), base, False))
+            continue
+        chunks.append(
+            unified_diff(rel, read_lines(original_path), current,
+                         not original_path.exists()))
+    (PATCHES / name).write_text("".join(chunks), encoding="utf-8", newline="\n")
+    print(f"[oxygen-patches] Wrote {name} ({len(files)} files)")
+
+
+def main() -> int:
+    if not ORIG.exists():
+        raise SystemExit(f"Missing pristine copies: {ORIG}")
+    export("ui/oxygen-apple-minimal-theme.patch", THEME, "theme")
+    export("features/oxygen-browser-importer.patch", IMPORTER, "importer")
+    export("features/oxygen-privacy-menu.patch", MENU, "menu")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

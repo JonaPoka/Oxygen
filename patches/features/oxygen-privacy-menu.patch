@@ -1,0 +1,645 @@
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/BUILD.gn
+@@ -0,0 +1,17 @@
++# Copyright 2026 The Oxygen Browser Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++source_set("privacy") {
++  sources = [
++    "oxygen_privacy_prefs.cc",
++    "oxygen_privacy_prefs.h",
++  ]
++  deps = [
++    "//base",
++    "//components/pref_registry",
++    "//components/prefs",
++    "//net",
++    "//url",
++  ]
++}
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/oxygen_privacy_prefs.h
+@@ -0,0 +1,69 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_PRIVACY_OXYGEN_PRIVACY_PREFS_H_
++#define CHROME_BROWSER_OXYGEN_PRIVACY_OXYGEN_PRIVACY_PREFS_H_
++
++#include <array>
++#include <string>
++
++class GURL;
++class PrefService;
++
++namespace user_prefs {
++class PrefRegistrySyncable;
++}
++
++namespace oxygen::privacy {
++
++// The protections shown in the Oxygen menu. Each one is a profile pref, so the
++// engines that enforce them (ad blocking, fingerprinting protection, ...) only
++// need to read IsProtectionActive() for the page they are working on, and can
++// watch GetPrefName() with a PrefChangeRegistrar to react to toggles.
++enum class Protection {
++  kAdBlocking,
++  kTrackerBlocking,
++  kFingerprintingProtection,
++  kTrackingParameterStripping,
++};
++
++inline constexpr std::array<Protection, 4> kAllProtections = {
++    Protection::kAdBlocking,
++    Protection::kTrackerBlocking,
++    Protection::kFingerprintingProtection,
++    Protection::kTrackingParameterStripping,
++};
++
++// List of sites (registrable domains) where the user switched every
++// protection off from the Oxygen menu.
++inline constexpr char kExemptSites[] = "oxygen.privacy.exempt_sites";
++
++const char* GetPrefName(Protection protection);
++
++void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
++
++// Global on/off state of a protection.
++bool IsProtectionEnabled(const PrefService& prefs, Protection protection);
++void SetProtectionEnabled(PrefService& prefs,
++                          Protection protection,
++                          bool enabled);
++
++// Per-site switch. Sites are keyed by registrable domain, so "www.example.com"
++// and "example.com" share one switch. Only http(s) URLs can be exempted.
++std::string GetSiteKey(const GURL& url);
++bool CanToggleProtectionsForSite(const GURL& url);
++bool AreProtectionsEnabledForSite(const PrefService& prefs, const GURL& url);
++void SetProtectionsEnabledForSite(PrefService& prefs,
++                                  const GURL& url,
++                                  bool enabled);
++
++// What protection engines should check: the protection is on globally and the
++// site has not been exempted.
++bool IsProtectionActive(const PrefService& prefs,
++                        Protection protection,
++                        const GURL& url);
++
++}  // namespace oxygen::privacy
++
++#endif  // CHROME_BROWSER_OXYGEN_PRIVACY_OXYGEN_PRIVACY_PREFS_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/oxygen_privacy_prefs.cc
+@@ -0,0 +1,88 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/privacy/oxygen_privacy_prefs.h"
++
++#include <string>
++
++#include "base/notreached.h"
++#include "base/values.h"
++#include "components/pref_registry/pref_registry_syncable.h"
++#include "components/prefs/pref_service.h"
++#include "components/prefs/scoped_user_pref_update.h"
++#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
++#include "url/gurl.h"
++
++namespace oxygen::privacy {
++
++const char* GetPrefName(Protection protection) {
++  switch (protection) {
++    case Protection::kAdBlocking:
++      return "oxygen.privacy.ad_blocking";
++    case Protection::kTrackerBlocking:
++      return "oxygen.privacy.tracker_blocking";
++    case Protection::kFingerprintingProtection:
++      return "oxygen.privacy.fingerprinting_protection";
++    case Protection::kTrackingParameterStripping:
++      return "oxygen.privacy.tracking_parameter_stripping";
++  }
++  NOTREACHED();
++}
++
++std::string GetSiteKey(const GURL& url) {
++  std::string domain = net::registry_controlled_domains::GetDomainAndRegistry(
++      url, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
++  return domain.empty() ? url.GetHost() : domain;
++}
++
++void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
++  for (Protection protection : kAllProtections) {
++    registry->RegisterBooleanPref(GetPrefName(protection), true);
++  }
++  registry->RegisterListPref(kExemptSites);
++}
++
++bool IsProtectionEnabled(const PrefService& prefs, Protection protection) {
++  return prefs.GetBoolean(GetPrefName(protection));
++}
++
++void SetProtectionEnabled(PrefService& prefs,
++                          Protection protection,
++                          bool enabled) {
++  prefs.SetBoolean(GetPrefName(protection), enabled);
++}
++
++bool CanToggleProtectionsForSite(const GURL& url) {
++  return url.SchemeIsHTTPOrHTTPS() && !url.GetHost().empty();
++}
++
++bool AreProtectionsEnabledForSite(const PrefService& prefs, const GURL& url) {
++  if (!CanToggleProtectionsForSite(url)) {
++    return true;
++  }
++  return !prefs.GetList(kExemptSites).contains(GetSiteKey(url));
++}
++
++void SetProtectionsEnabledForSite(PrefService& prefs,
++                                  const GURL& url,
++                                  bool enabled) {
++  if (!CanToggleProtectionsForSite(url)) {
++    return;
++  }
++  const std::string key = GetSiteKey(url);
++  ScopedListPrefUpdate update(&prefs, kExemptSites);
++  update->EraseValue(base::Value(key));
++  if (!enabled) {
++    update->Append(key);
++  }
++}
++
++bool IsProtectionActive(const PrefService& prefs,
++                        Protection protection,
++                        const GURL& url) {
++  return IsProtectionEnabled(prefs, protection) &&
++         AreProtectionsEnabledForSite(prefs, url);
++}
++
++}  // namespace oxygen::privacy
+--- a/chrome/browser/prefs/BUILD.gn
++++ b/chrome/browser/prefs/BUILD.gn
+@@ -73,6 +73,7 @@
+     "//chrome/browser/context_hub",
+     "//chrome/browser/devtools",
+     "//chrome/browser/engagement",
++    "//chrome/browser/oxygen/privacy",
+     "//chrome/browser/external_protocol",
+     "//chrome/browser/first_run",
+     "//chrome/browser/gcm",
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -63,6 +63,7 @@
+ #include "chrome/browser/permissions/quiet_notification_permission_ui_state.h"
+ #include "chrome/browser/platform_experience/prefs.h"
+ #include "chrome/browser/prefs/chrome_pref_service_factory.h"
++#include "chrome/browser/oxygen/privacy/oxygen_privacy_prefs.h"
+ #include "chrome/browser/prefs/incognito_mode_prefs.h"
+ #include "chrome/browser/prefs/session_startup_pref.h"
+ #include "chrome/browser/preloading/prefetch/prefetch_service/prefetch_origin_decider.h"
+@@ -2107,6 +2108,7 @@
+   TRACE_EVENT0("browser", "chrome::RegisterProfilePrefs");
+   // User prefs. Please keep this list alphabetized.
+   AccessibilityLabelsService::RegisterProfilePrefs(registry);
++  oxygen::privacy::RegisterProfilePrefs(registry);
+   registry->RegisterBooleanPref(prefs::kRendererAccessibilityEnabled, true);
+   AccessibilityUIMessageHandler::RegisterProfilePrefs(registry);
+ #if !BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_DESKTOP_ANDROID)  // nocheck
+--- a/chrome/app/theme/theme_resources.grd
++++ b/chrome/app/theme/theme_resources.grd
+@@ -149,6 +149,8 @@
+       <structure type="chrome_scaled_image" name="IDR_PLUGINS_FAVICON" file="common/favicon_plugins.png" />
+       <structure type="chrome_scaled_image" name="IDR_PRERENDER" file="common/prerender_succeed_icon.png" />
+       <structure type="chrome_scaled_image" name="IDR_PRODUCT_LOGO_32" file="${branding_path_component}/product_logo_32.png" />
++      <structure type="chrome_scaled_image" name="IDR_OXYGEN_MENU_RING" file="oxygen/oxygen_menu_ring.png" />
++      <structure type="chrome_scaled_image" name="IDR_OXYGEN_TOOLBAR_RING" file="oxygen/oxygen_toolbar_ring.png" />
+       <if expr="not is_android">
+           <structure type="chrome_scaled_image" name="IDR_PRICE_TRACKING_ON_IOS_ICON" file="common/price_tracking_on_ios.png" />
+       </if>
+--- a/chrome/browser/ui/views/toolbar/BUILD.gn
++++ b/chrome/browser/ui/views/toolbar/BUILD.gn
+@@ -21,6 +21,8 @@
+     "download_button.h",
+     "home_button.h",
+     "overflow_button.h",
++    "oxygen_button.h",
++    "oxygen_menu_view.h",
+     "overflow_menu.h",
+     "pinned_action_toolbar_button.h",
+     "pinned_action_toolbar_button_menu_model.h",
+@@ -68,6 +70,7 @@
+     "//build:buildflag_header_h",
+     "//chrome/browser:command_updater_impl",
+     "//chrome/browser/bookmarks",
++    "//chrome/browser/oxygen/privacy",
+     "//chrome/browser/glic",
+     "//chrome/browser/glic/browser_ui",
+     "//chrome/browser/lifetime",
+@@ -182,6 +185,8 @@
+     "home_button.cc",
+     "overflow_button.cc",
+     "overflow_menu.cc",
++    "oxygen_button.cc",
++    "oxygen_menu_view.cc",
+     "pinned_action_toolbar_button.cc",
+     "pinned_action_toolbar_button_menu_model.cc",
+     "pinned_toolbar_actions_container.cc",
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.h
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.h
+@@ -57,6 +57,7 @@
+ class ExtensionsToolbarButton;
+ class ExtensionsToolbarDesktop;
+ class HomeButton;
++class OxygenButton;
+ class ExtensionsToolbarCoordinator;
+ class MediaToolbarButton;
+ class ReloadButton;
+@@ -393,6 +394,7 @@
+   raw_ptr<ReloadButton> reload_ = nullptr;
+   raw_ptr<WebUIToolbarWebView> toolbar_webview_ = nullptr;
+   raw_ptr<HomeButton> home_ = nullptr;
++  raw_ptr<OxygenButton> oxygen_button_ = nullptr;
+   raw_ptr<SplitTabsToolbarButton> split_tabs_ = nullptr;
+   raw_ptr<CustomTabBarView> custom_tab_bar_ = nullptr;
+   raw_ptr<LocationBarView> location_bar_view_ = nullptr;
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -102,6 +102,7 @@
+ #include "chrome/browser/ui/views/toolbar/browser_app_menu_button.h"
+ #include "chrome/browser/ui/views/toolbar/chrome_labs/chrome_labs_coordinator.h"
+ #include "chrome/browser/ui/views/toolbar/home_button.h"
++#include "chrome/browser/ui/views/toolbar/oxygen_button.h"
+ #include "chrome/browser/ui/views/toolbar/overflow_menu.h"
+ #include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h"
+ #include "chrome/browser/ui/views/toolbar/reload_button.h"
+@@ -486,6 +487,7 @@
+     };
+     AddChildView(make_centering_spacer());
+     location_bar_view_ = AddChildView(std::move(location_bar_view));
++    oxygen_button_ = AddChildView(std::make_unique<OxygenButton>(browser_));
+     AddChildView(make_centering_spacer());
+     location_bar_ = location_bar_view_;
+   } else {
+--- /dev/null
++++ b/chrome/browser/ui/views/toolbar/oxygen_button.h
+@@ -0,0 +1,36 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_TOOLBAR_OXYGEN_BUTTON_H_
++#define CHROME_BROWSER_UI_VIEWS_TOOLBAR_OXYGEN_BUTTON_H_
++
++#include "base/memory/raw_ptr.h"
++#include "chrome/browser/ui/views/toolbar/toolbar_button.h"
++#include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/views/view_tracker.h"
++
++class BrowserWindowInterface;
++
++// The Oxygen ring next to the address bar. It opens the Oxygen menu, which
++// holds the browser's privacy protections.
++class OxygenButton : public ToolbarButton {
++  METADATA_HEADER(OxygenButton, ToolbarButton)
++
++ public:
++  explicit OxygenButton(BrowserWindowInterface* browser);
++  OxygenButton(const OxygenButton&) = delete;
++  OxygenButton& operator=(const OxygenButton&) = delete;
++  ~OxygenButton() override;
++
++  // ToolbarButton:
++  void UpdateIcon() override;
++
++ private:
++  void ToggleMenu();
++
++  const raw_ptr<BrowserWindowInterface> browser_;
++  views::ViewTracker menu_tracker_;
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_TOOLBAR_OXYGEN_BUTTON_H_
+--- /dev/null
++++ b/chrome/browser/ui/views/toolbar/oxygen_button.cc
+@@ -0,0 +1,68 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/toolbar/oxygen_button.h"
++
++#include <memory>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "chrome/browser/ui/views/toolbar/oxygen_menu_view.h"
++#include "chrome/grit/theme_resources.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/base/models/dialog_model.h"
++#include "ui/base/models/image_model.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/bubble/bubble_dialog_model_host.h"
++#include "ui/views/widget/widget.h"
++
++OxygenButton::OxygenButton(BrowserWindowInterface* browser)
++    : ToolbarButton(base::BindRepeating(&OxygenButton::ToggleMenu,
++                                        base::Unretained(this))),
++      browser_(browser) {
++  SetTooltipText(u"Oxygen");
++  GetViewAccessibility().SetName(u"Oxygen menu");
++}
++
++OxygenButton::~OxygenButton() = default;
++
++void OxygenButton::UpdateIcon() {
++  // The ring keeps its own glass colors in every theme and state.
++  SetImageModel(views::Button::STATE_NORMAL,
++                ui::ImageModel::FromResourceId(IDR_OXYGEN_TOOLBAR_RING));
++}
++
++void OxygenButton::ToggleMenu() {
++  if (views::View* menu = menu_tracker_.view()) {
++    // Pressing the button while the menu is open closes it. If the press is
++    // what deactivated the menu, it is already closing; don't reopen it.
++    if (!menu->GetWidget()->IsClosed()) {
++      menu->GetWidget()->Close();
++    }
++    return;
++  }
++
++  auto contents = std::make_unique<OxygenMenuView>(browser_);
++  menu_tracker_.SetView(contents.get());
++  auto model =
++      ui::DialogModel::Builder()
++          .SetInternalName("OxygenMenu")
++          .SetAccessibleTitle(u"Oxygen")
++          // The menu has its own header; a close button would add an empty
++          // title row. It closes on Escape or a click outside.
++          .OverrideShowCloseButton(false)
++          .AddCustomField(
++              std::make_unique<views::BubbleDialogModelHost::CustomView>(
++                  std::move(contents),
++                  views::BubbleDialogModelHost::FieldType::kControl))
++          .Build();
++  auto bubble = std::make_unique<views::BubbleDialogModelHost>(
++      std::move(model), this, views::BubbleBorder::TOP_RIGHT);
++  views::BubbleDialogDelegate::CreateBubbleDeprecated(
++      std::move(bubble), views::Widget::InitParams::NATIVE_WIDGET_OWNS_WIDGET)
++      ->Show();
++}
++
++BEGIN_METADATA(OxygenButton)
++END_METADATA
+--- /dev/null
++++ b/chrome/browser/ui/views/toolbar/oxygen_menu_view.h
+@@ -0,0 +1,62 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_TOOLBAR_OXYGEN_MENU_VIEW_H_
++#define CHROME_BROWSER_UI_VIEWS_TOOLBAR_OXYGEN_MENU_VIEW_H_
++
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/memory/raw_ptr.h"
++#include "chrome/browser/oxygen/privacy/oxygen_privacy_prefs.h"
++#include "components/prefs/pref_change_registrar.h"
++#include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/views/controls/button/button.h"
++#include "ui/views/view.h"
++#include "url/gurl.h"
++
++class BrowserWindowInterface;
++class PrefService;
++
++namespace views {
++class Label;
++class ToggleButton;
++}  // namespace views
++
++// Contents of the menu opened by the Oxygen toolbar button: a per-site switch
++// for the current page and the global protection toggles. Every switch writes
++// the matching oxygen::privacy pref.
++class OxygenMenuView : public views::View {
++  METADATA_HEADER(OxygenMenuView, views::View)
++
++ public:
++  explicit OxygenMenuView(BrowserWindowInterface* browser);
++  OxygenMenuView(const OxygenMenuView&) = delete;
++  OxygenMenuView& operator=(const OxygenMenuView&) = delete;
++  ~OxygenMenuView() override;
++
++ private:
++  struct ProtectionRow {
++    oxygen::privacy::Protection protection;
++    raw_ptr<views::Label> label;
++    raw_ptr<views::ToggleButton> toggle;
++  };
++
++  void AddHeader();
++  std::pair<views::Label*, views::ToggleButton*> AddToggleRow(
++      const std::u16string& text,
++      views::Button::PressedCallback callback);
++  void OnSiteToggled();
++  void OnProtectionToggled(oxygen::privacy::Protection protection);
++  void UpdateFromPrefs();
++
++  const raw_ptr<PrefService> prefs_;
++  const GURL site_url_;
++  raw_ptr<views::ToggleButton> site_toggle_ = nullptr;
++  std::vector<ProtectionRow> protection_rows_;
++  PrefChangeRegistrar pref_change_registrar_;
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_TOOLBAR_OXYGEN_MENU_VIEW_H_
+--- /dev/null
++++ b/chrome/browser/ui/views/toolbar/oxygen_menu_view.cc
+@@ -0,0 +1,181 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/toolbar/oxygen_menu_view.h"
++
++#include <memory>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/grit/theme_resources.h"
++#include "components/prefs/pref_service.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/base/models/image_model.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/controls/button/toggle_button.h"
++#include "ui/views/controls/image_view.h"
++#include "ui/views/controls/label.h"
++#include "ui/views/controls/separator.h"
++#include "ui/views/layout/box_layout.h"
++#include "ui/views/layout/box_layout_view.h"
++#include "ui/views/style/typography.h"
++#include "ui/views/view_class_properties.h"
++
++namespace {
++
++using oxygen::privacy::Protection;
++
++constexpr int kMenuWidth = 288;
++constexpr int kRowHeight = 36;
++constexpr int kSectionSpacing = 8;
++
++std::u16string GetProtectionLabel(Protection protection) {
++  switch (protection) {
++    case Protection::kAdBlocking:
++      return u"Block ads";
++    case Protection::kTrackerBlocking:
++      return u"Block trackers";
++    case Protection::kFingerprintingProtection:
++      return u"Fingerprinting protection";
++    case Protection::kTrackingParameterStripping:
++      return u"Clean tracking links";
++  }
++}
++
++GURL GetActiveTabUrl(BrowserWindowInterface* browser) {
++  tabs::TabInterface* tab = browser->GetActiveTabInterface();
++  return tab ? tab->GetContents()->GetLastCommittedURL() : GURL();
++}
++
++std::unique_ptr<views::Separator> CreateSectionSeparator() {
++  auto separator = std::make_unique<views::Separator>();
++  separator->SetProperty(views::kMarginsKey,
++                         gfx::Insets::VH(kSectionSpacing, 0));
++  return separator;
++}
++
++}  // namespace
++
++OxygenMenuView::OxygenMenuView(BrowserWindowInterface* browser)
++    : prefs_(browser->GetProfile()->GetPrefs()),
++      site_url_(GetActiveTabUrl(browser)) {
++  SetLayoutManager(std::make_unique<views::BoxLayout>(
++      views::BoxLayout::Orientation::kVertical));
++
++  AddHeader();
++
++  if (oxygen::privacy::CanToggleProtectionsForSite(site_url_)) {
++    AddChildView(CreateSectionSeparator());
++    site_toggle_ =
++        AddToggleRow(u"Protections on this site",
++                     base::BindRepeating(&OxygenMenuView::OnSiteToggled,
++                                         base::Unretained(this)))
++            .second;
++  }
++
++  AddChildView(CreateSectionSeparator());
++  for (Protection protection : oxygen::privacy::kAllProtections) {
++    auto [label, toggle] = AddToggleRow(
++        GetProtectionLabel(protection),
++        base::BindRepeating(&OxygenMenuView::OnProtectionToggled,
++                            base::Unretained(this), protection));
++    protection_rows_.push_back({protection, label, toggle});
++  }
++
++  pref_change_registrar_.Init(prefs_);
++  const auto update = base::BindRepeating(&OxygenMenuView::UpdateFromPrefs,
++                                          base::Unretained(this));
++  for (Protection protection : oxygen::privacy::kAllProtections) {
++    pref_change_registrar_.Add(oxygen::privacy::GetPrefName(protection),
++                               update);
++  }
++  pref_change_registrar_.Add(oxygen::privacy::kExemptSites, update);
++  UpdateFromPrefs();
++}
++
++OxygenMenuView::~OxygenMenuView() = default;
++
++void OxygenMenuView::AddHeader() {
++  auto* header = AddChildView(std::make_unique<views::BoxLayoutView>());
++  header->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
++  header->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kCenter);
++  header->SetBetweenChildSpacing(12);
++  // Sets the menu's width; the rows below stretch to it.
++  header->SetPreferredSize(gfx::Size(kMenuWidth, 40));
++
++  header->AddChildView(std::make_unique<views::ImageView>(
++      ui::ImageModel::FromResourceId(IDR_OXYGEN_MENU_RING)));
++
++  auto* titles = header->AddChildView(std::make_unique<views::BoxLayoutView>());
++  titles->SetOrientation(views::BoxLayout::Orientation::kVertical);
++  titles->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kStart);
++  header->SetFlexForView(titles, 1);
++
++  titles->AddChildView(std::make_unique<views::Label>(
++      u"Oxygen", views::style::CONTEXT_DIALOG_TITLE));
++
++  if (oxygen::privacy::CanToggleProtectionsForSite(site_url_)) {
++    auto* site = titles->AddChildView(std::make_unique<views::Label>(
++        base::UTF8ToUTF16(oxygen::privacy::GetSiteKey(site_url_)),
++        views::style::CONTEXT_LABEL, views::style::STYLE_SECONDARY));
++    site->SetElideBehavior(gfx::ELIDE_HEAD);
++  }
++}
++
++std::pair<views::Label*, views::ToggleButton*> OxygenMenuView::AddToggleRow(
++    const std::u16string& text,
++    views::Button::PressedCallback callback) {
++  auto* row = AddChildView(std::make_unique<views::BoxLayoutView>());
++  row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
++  row->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kCenter);
++  row->SetMinimumCrossAxisSize(kRowHeight);
++
++  auto* label = row->AddChildView(std::make_unique<views::Label>(
++      text, views::style::CONTEXT_LABEL, views::style::STYLE_PRIMARY));
++  label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++  row->SetFlexForView(label, 1);
++
++  auto* toggle = row->AddChildView(
++      std::make_unique<views::ToggleButton>(std::move(callback)));
++  toggle->GetViewAccessibility().SetName(text);
++  return {label, toggle};
++}
++
++void OxygenMenuView::OnSiteToggled() {
++  oxygen::privacy::SetProtectionsEnabledForSite(*prefs_, site_url_,
++                                                site_toggle_->GetIsOn());
++}
++
++void OxygenMenuView::OnProtectionToggled(Protection protection) {
++  for (const ProtectionRow& row : protection_rows_) {
++    if (row.protection == protection) {
++      oxygen::privacy::SetProtectionEnabled(*prefs_, protection,
++                                            row.toggle->GetIsOn());
++    }
++  }
++}
++
++void OxygenMenuView::UpdateFromPrefs() {
++  const bool site_enabled =
++      oxygen::privacy::AreProtectionsEnabledForSite(*prefs_, site_url_);
++  if (site_toggle_) {
++    site_toggle_->SetIsOn(site_enabled);
++  }
++  // With protections off for this site, the global switches don't apply here,
++  // so they are shown but greyed out.
++  for (const ProtectionRow& row : protection_rows_) {
++    row.toggle->SetIsOn(
++        oxygen::privacy::IsProtectionEnabled(*prefs_, row.protection));
++    row.toggle->SetEnabled(site_enabled);
++    row.label->SetEnabled(site_enabled);
++  }
++}
++
++BEGIN_METADATA(OxygenMenuView)
++END_METADATA
