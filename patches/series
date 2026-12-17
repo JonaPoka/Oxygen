@@ -8,3 +8,4 @@
 branding/oxygen-product-branding.patch
 ui/oxygen-apple-minimal-theme.patch
 features/oxygen-browser-importer.patch
+features/oxygen-privacy-menu.patch

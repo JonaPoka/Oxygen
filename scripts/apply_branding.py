@@ -19,6 +19,8 @@ from _paths import ROOT_DIR, get_active_build_dir
 
 BRANDING_DIR = ROOT_DIR / "branding"
 ICONS_DIR = BRANDING_DIR / "icons"
+# The Pure Ring cut out of the app icon, without its squircle background.
+RING_DIR = ICONS_DIR / "ring"
 
 
 def apply_branding_overlay(source_tree: Path) -> None:
@@ -62,7 +64,8 @@ def apply_branding_overlay(source_tree: Path) -> None:
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(item, dst)
 
-    # 4. 100% and 200% DPI theme assets
+    # 4. 100% and 200% DPI theme assets, plus the ring used by the Oxygen
+    #    toolbar button and menu (theme_resources.grd, from the UI patch)
     for scale_dir in ("default_100_percent", "default_200_percent"):
         s_src = ICONS_DIR / scale_dir
         s_dst = theme_root / scale_dir / "chromium"
@@ -70,6 +73,11 @@ def apply_branding_overlay(source_tree: Path) -> None:
             for item in s_src.iterdir():
                 if item.is_file():
                     shutil.copy2(item, s_dst / item.name)
+        ring_src = RING_DIR / scale_dir / "oxygen"
+        ring_dst = theme_root / scale_dir / "oxygen"
+        ring_dst.mkdir(parents=True, exist_ok=True)
+        for item in ring_src.iterdir():
+            shutil.copy2(item, ring_dst / item.name)
 
     # 5. chrome://version wordmark logos in components/resources
     comp_res_root = source_tree / "components" / "resources"
@@ -84,10 +92,10 @@ def apply_branding_overlay(source_tree: Path) -> None:
                 if item.is_file():
                     shutil.copy2(item, c_dst / item.name)
 
-    # 6. New Tab Page emblem (listed in the NTP's BUILD.gn by the UI patch)
+    # 6. New Tab Page logo (listed in the NTP's BUILD.gn by the UI patch)
     ntp_dir = source_tree / "chrome" / "browser" / "resources" / "new_tab_page_third_party"
     if ntp_dir.exists():
-        shutil.copy2(ICONS_DIR / "product_logo_256.png", ntp_dir / "oxygen_logo.png")
+        shutil.copy2(RING_DIR / "oxygen_ring_256.png", ntp_dir / "oxygen_logo.png")
 
     print(f"[oxygen-branding] Overlaid Pure Ring icons and BRANDING onto {theme_root}")
 

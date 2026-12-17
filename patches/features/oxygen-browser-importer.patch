@@ -66,11 +66,44 @@
  #include "build/build_config.h"
  #include "chrome/browser/shell_integration.h"
  #include "chrome/common/importer/firefox_importer_utils.h"
-@@ -66,6 +72,160 @@
+@@ -24,6 +30,8 @@
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN)
++#include "base/strings/string_util_win.h"
++#include "base/win/registry.h"
+ #include "chrome/common/importer/edge_importer_utils_win.h"
+ #endif
+ 
+@@ -66,6 +74,211 @@
    } else {
      DetectEdgeProfiles(profiles);
      DetectIEProfiles(profiles);
 +  }
++}
++
++// The browser's executable, which Oxygen uses for its icon: the "App Paths"
++// registration for `app_paths_name` when there is one, else `fallback`.
++base::FilePath FindBrowserExecutable(const wchar_t* app_paths_name,
++                                     const base::FilePath& fallback) {
++  if (app_paths_name) {
++    const std::wstring key_path =
++        std::wstring(
++            L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\") +
++        app_paths_name;
++    for (HKEY root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
++      base::win::RegKey key(root, key_path.c_str(), KEY_QUERY_VALUE);
++      std::wstring path;
++      if (key.Valid() && key.ReadValue(L"", &path) == ERROR_SUCCESS) {
++        const base::FilePath executable(
++            base::TrimString(path, L"\"", base::TRIM_ALL));
++        if (base::PathExists(executable)) {
++          return executable;
++        }
++      }
++    }
++  }
++  return base::PathExists(fallback) ? fallback : base::FilePath();
 +}
 +
 +void DetectChromiumFamilyProfiles(
@@ -87,6 +120,7 @@
 +    const char16_t* display_name;
 +    base::FilePath user_data_root;
 +    bool single_profile_root;
++    base::FilePath executable;
 +  };
 +
 +  std::vector<BrowserCandidate> candidates;
@@ -94,36 +128,59 @@
 +    candidates.push_back(
 +        {u"Google Chrome",
 +         local_app_data.Append(FILE_PATH_LITERAL("Google\\Chrome\\User Data")),
-+         false});
++         false,
++         FindBrowserExecutable(
++             L"chrome.exe",
++             local_app_data.Append(FILE_PATH_LITERAL(
++                 "Google\\Chrome\\Application\\chrome.exe")))});
 +    candidates.push_back(
 +        {u"Brave",
 +         local_app_data.Append(
 +             FILE_PATH_LITERAL("BraveSoftware\\Brave-Browser\\User Data")),
-+         false});
++         false,
++         FindBrowserExecutable(
++             L"brave.exe",
++             local_app_data.Append(FILE_PATH_LITERAL(
++                 "BraveSoftware\\Brave-Browser\\Application\\brave.exe")))});
 +    candidates.push_back(
 +        {u"Microsoft Edge",
 +         local_app_data.Append(FILE_PATH_LITERAL("Microsoft\\Edge\\User Data")),
-+         false});
++         false, FindBrowserExecutable(L"msedge.exe", base::FilePath())});
 +    candidates.push_back(
 +        {u"Vivaldi",
 +         local_app_data.Append(FILE_PATH_LITERAL("Vivaldi\\User Data")),
-+         false});
++         false,
++         FindBrowserExecutable(
++             L"vivaldi.exe",
++             local_app_data.Append(
++                 FILE_PATH_LITERAL("Vivaldi\\Application\\vivaldi.exe")))});
 +    candidates.push_back(
 +        {u"Chromium",
 +         local_app_data.Append(FILE_PATH_LITERAL("Chromium\\User Data")),
-+         false});
++         false,
++         // Chromium shares chrome.exe's "App Paths" name with Google Chrome.
++         FindBrowserExecutable(
++             nullptr,
++             local_app_data.Append(
++                 FILE_PATH_LITERAL("Chromium\\Application\\chrome.exe")))});
 +  }
 +  if (!roaming_app_data.empty()) {
 +    candidates.push_back(
 +        {u"Opera",
 +         roaming_app_data.Append(
 +             FILE_PATH_LITERAL("Opera Software\\Opera Stable")),
-+         true});
++         true,
++         FindBrowserExecutable(
++             nullptr, local_app_data.Append(FILE_PATH_LITERAL(
++                          "Programs\\Opera\\opera.exe")))});
 +    candidates.push_back(
 +        {u"Opera GX",
 +         roaming_app_data.Append(
 +             FILE_PATH_LITERAL("Opera Software\\Opera GX Stable")),
-+         true});
++         true,
++         FindBrowserExecutable(
++             nullptr, local_app_data.Append(FILE_PATH_LITERAL(
++                          "Programs\\Opera GX\\opera.exe")))});
 +  }
 +
 +  auto compute_services = [](const base::FilePath& profile_dir) -> uint16_t {
@@ -158,6 +215,7 @@
 +        user_data_importer::SourceProfile sp;
 +        sp.importer_name = candidate.display_name;
 +        sp.importer_type = user_data_importer::TYPE_CHROMIUM_FAMILY;
++        sp.app_path = candidate.executable;
 +        sp.source_path = prof_dir;
 +        sp.services_supported = services;
 +        profiles->push_back(std::move(sp));
@@ -202,6 +260,7 @@
 +                    : std::u16string(candidate.display_name);
 +            sp.profile = prof_label;
 +            sp.importer_type = user_data_importer::TYPE_CHROMIUM_FAMILY;
++            sp.app_path = candidate.executable;
 +            sp.source_path = prof_dir;
 +            sp.services_supported = services;
 +            profiles->push_back(std::move(sp));
@@ -219,6 +278,7 @@
 +        user_data_importer::SourceProfile sp;
 +        sp.importer_name = candidate.display_name;
 +        sp.importer_type = user_data_importer::TYPE_CHROMIUM_FAMILY;
++        sp.app_path = candidate.executable;
 +        sp.source_path = default_dir;
 +        sp.services_supported = services;
 +        profiles->push_back(std::move(sp));
@@ -227,7 +287,7 @@
    }
  }
  
-@@ -170,10 +330,12 @@
+@@ -170,10 +383,12 @@
  #if BUILDFLAG(IS_WIN)
    if (shell_integration::IsFirefoxDefaultBrowser()) {
      DetectFirefoxProfiles(locale, &profiles);
