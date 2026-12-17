@@ -1,0 +1,3 @@
+# Oxygen Extra Domain Substitution List
+# Format: <original_domain> <replacement_domain>
+# Applied in addition to ungoogled-chromium's domain_substitution.list.

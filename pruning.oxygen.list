@@ -1,0 +1,3 @@
+# Oxygen Extra Binary Pruning List
+# Relative paths in `build/src` added here will be removed during the prepare
+# stage in addition to ungoogled-chromium's upstream pruning.list.

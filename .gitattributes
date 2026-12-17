@@ -1,0 +1,11 @@
+# Force LF on patch, series, list, GN, and shell files so Windows Git never
+# introduces CRLF line endings that break patch.exe or quilt.
+*.patch text eol=lf
+series text eol=lf
+*.list text eol=lf
+*.gn text eol=lf
+*.gni text eol=lf
+*.ini text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+BRANDING text eol=lf

@@ -1,0 +1,10 @@
+COMPANY_FULLNAME=The Oxygen Browser Authors
+COMPANY_SHORTNAME=Oxygen
+PRODUCT_FULLNAME=Oxygen
+PRODUCT_SHORTNAME=Oxygen
+PRODUCT_INSTALLER_FULLNAME=Oxygen Installer
+PRODUCT_INSTALLER_SHORTNAME=Oxygen Installer
+COPYRIGHT=Copyright @LASTCHANGE_YEAR@ The Oxygen Browser Authors. All rights reserved.
+MAC_BUNDLE_ID=org.oxygenbrowser.Oxygen
+MAC_CREATOR_CODE=Oxyg
+MAC_TEAM_ID=

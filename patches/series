@@ -1,0 +1,9 @@
+# Oxygen patch series (Quilt format)
+# Patches listed here are applied in order AFTER:
+#   1. ungoogled-chromium core patches
+#   2. ungoogled-chromium-windows platform patches
+#
+# Example entries (organize under branding/, privacy/, ui/, features/):
+# branding/oxygen-product-branding.patch
+# privacy/oxygen-hardened-defaults.patch
+# ui/oxygen-clean-new-tab.patch

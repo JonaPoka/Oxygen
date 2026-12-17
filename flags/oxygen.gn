@@ -1,0 +1,24 @@
+# Oxygen Browser GN Build Flags
+# Appended after:
+#   1. upstream/ungoogled-chromium-windows/ungoogled-chromium/flags.gn
+#   2. upstream/ungoogled-chromium-windows/flags.windows.gn
+#
+# IMPORTANT: `gn gen` runs with `--fail-on-unused-args`. Only place valid
+# Chromium GN arguments for the pinned upstream Chromium version here.
+
+# Keep zero debug symbols to minimize peak disk and RAM usage during linking
+symbol_level=0
+blink_symbol_level=0
+v8_symbol_level=0
+
+# Privacy & attack-surface defaults (reinforcing or overriding upstream):
+safe_browsing_mode=0
+enable_reporting=false
+enable_mdns=false
+enable_service_discovery=false
+enable_remoting=false
+enable_hangout_services_extension=false
+
+# Uncomment to completely strip Widevine CDM support (disables DRM streaming
+# such as Netflix/Spotify web player, further reducing proprietary surface):
+# enable_widevine=false

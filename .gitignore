@@ -1,0 +1,15 @@
+# Build tree, source checkout, downloads, and redirected temp dirs
+/build/
+/.tmp/
+
+# Local Python virtual environment
+/.venv/
+__pycache__/
+*.py[cod]
+
+# Editor / OS artifacts
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
