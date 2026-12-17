@@ -7,3 +7,4 @@
 # privacy/oxygen-hardened-defaults.patch
 branding/oxygen-product-branding.patch
 ui/oxygen-apple-minimal-theme.patch
+features/oxygen-browser-importer.patch

@@ -1,103 +1,108 @@
 --- a/ui/color/sys_color_mixer.cc
 +++ b/ui/color/sys_color_mixer.cc
-@@ -412,6 +412,101 @@
+@@ -412,6 +412,106 @@
                                       ? SetAlpha({kColorRefNeutral90}, 0x1E)
                                       : SetAlpha({kColorRefNeutral10}, 0x1E);
  
-+  // Oxygen default Apple-polished Quartz (Light) & Pro Graphite (Dark) palette.
-+  // Eliminates Google Material 3 pastel blue surface tinting in favor of pure
-+  // neutral architectural surfaces, 1px hairline dividers, and Apple HIG
-+  // System Blue (#007AFF / #0A84FF) reserved strictly for active accents.
-+  mixer[kColorSysPrimary] = {dark_mode ? SkColorSetRGB(0x0A, 0x84, 0xFF)
-+                                       : SkColorSetRGB(0x00, 0x7A, 0xFF)};
-+  mixer[kColorSysOnPrimary] = {SK_ColorWHITE};
++  // Oxygen custom 4-tier architectural depth palette:
++  //   - Obsidian Dark: #0B0D11 trench header -> #14171F sleek toolbar ->
++  //     #202531 floating island active tab & elevated cards -> #0D0F14 recessed
++  //     glass address capsule, accented with Pure Ring Arctic Cyan (#38BDF8).
++  //   - Ceramic White: #E3E7EE machined aluminum header -> #F2F4F8 quartz
++  //     toolbar -> #FFFFFF pure ceramic floating island active tab & address
++  //     capsule, accented with Alpine Blue (#0284C7).
++  mixer[kColorSysPrimary] = {dark_mode ? SkColorSetRGB(0x38, 0xBD, 0xF8)
++                                       : SkColorSetRGB(0x02, 0x84, 0xC7)};
++  mixer[kColorSysOnPrimary] = {dark_mode ? SkColorSetRGB(0x06, 0x13, 0x1F)
++                                         : SK_ColorWHITE};
 +  mixer[kColorSysPrimaryContainer] = {
-+      dark_mode ? SkColorSetRGB(0x13, 0x29, 0x42)
-+                : SkColorSetRGB(0xE5, 0xF1, 0xFF)};
++      dark_mode ? SkColorSetRGB(0x11, 0x28, 0x3B)
++                : SkColorSetRGB(0xE0, 0xF2, 0xFE)};
 +  mixer[kColorSysOnPrimaryContainer] = {
-+      dark_mode ? SkColorSetRGB(0x8A, 0xC7, 0xFF)
-+                : SkColorSetRGB(0x00, 0x4C, 0x99)};
++      dark_mode ? SkColorSetRGB(0xBA, 0xE6, 0xFD)
++                : SkColorSetRGB(0x03, 0x69, 0xA1)};
 +  mixer[kColorSysTonalContainer] = {kColorSysPrimaryContainer};
 +  mixer[kColorSysOnTonalContainer] = {kColorSysOnPrimaryContainer};
 +  mixer[kColorSysBaseTonalContainer] = {kColorSysPrimaryContainer};
 +  mixer[kColorSysOnBaseTonalContainer] = {kColorSysOnPrimaryContainer};
-+  mixer[kColorSysTonalOutline] = {dark_mode ? SkColorSetRGB(0x23, 0x4B, 0x78)
-+                                            : SkColorSetRGB(0xB8, 0xD8, 0xFF)};
++  mixer[kColorSysTonalOutline] = {dark_mode ? SkColorSetRGB(0x1E, 0x42, 0x5E)
++                                            : SkColorSetRGB(0x7D, 0xD3, 0xFC)};
 +
-+  // Window frame, tab strip header, toolbar, and elevated popover surfaces.
-+  mixer[kColorSysHeader] = {dark_mode ? SkColorSetRGB(0x16, 0x16, 0x18)
-+                                      : SkColorSetRGB(0xEA, 0xEC, 0xEF)};
-+  mixer[kColorSysHeaderInactive] = {dark_mode ? SkColorSetRGB(0x1B, 0x1B, 0x1E)
-+                                              : SkColorSetRGB(0xF2, 0xF3, 0xF5)};
-+  mixer[kColorSysHeaderContainer] = {dark_mode ? SkColorSetRGB(0x25, 0x25, 0x29)
-+                                               : SkColorSetRGB(0xE2, 0xE4, 0xE8)};
++  // Window frame, tab strip trench, toolbar deck, and elevated floating cards.
++  mixer[kColorSysHeader] = {dark_mode ? SkColorSetRGB(0x0B, 0x0D, 0x11)
++                                      : SkColorSetRGB(0xE3, 0xE7, 0xEE)};
++  mixer[kColorSysHeaderInactive] = {dark_mode ? SkColorSetRGB(0x0F, 0x11, 0x16)
++                                              : SkColorSetRGB(0xEC, 0xEF, 0xF4)};
++  mixer[kColorSysHeaderContainer] = {dark_mode ? SkColorSetRGB(0x1B, 0x1F, 0x29)
++                                               : SkColorSetRGB(0xD8, 0xDE, 0xE8)};
 +  mixer[kColorSysHeaderContainerInactive] = {
-+      dark_mode ? SkColorSetRGB(0x20, 0x20, 0x24)
-+                : SkColorSetRGB(0xEC, 0xEE, 0xF1)};
-+  mixer[kColorSysBase] = {dark_mode ? SkColorSetRGB(0x23, 0x23, 0x26)
-+                                    : SkColorSetRGB(0xF9, 0xF9, 0xFB)};
-+  mixer[kColorSysBaseContainer] = {dark_mode ? SkColorSetRGB(0x1A, 0x1A, 0x1D)
-+                                             : SkColorSetRGB(0xF2, 0xF2, 0xF5)};
++      dark_mode ? SkColorSetRGB(0x16, 0x19, 0x22)
++                : SkColorSetRGB(0xE5, 0xE9, 0xF0)};
++  mixer[kColorSysBase] = {dark_mode ? SkColorSetRGB(0x14, 0x17, 0x1F)
++                                    : SkColorSetRGB(0xF2, 0xF4, 0xF8)};
++  mixer[kColorSysBaseContainer] = {dark_mode ? SkColorSetRGB(0x10, 0x12, 0x18)
++                                             : SkColorSetRGB(0xEA, 0xEE, 0xF4)};
 +  mixer[kColorSysBaseContainerElevated] = {
-+      dark_mode ? SkColorSetRGB(0x2A, 0x2A, 0x2E) : SK_ColorWHITE};
++      dark_mode ? SkColorSetRGB(0x20, 0x25, 0x31) : SK_ColorWHITE};
 +  mixer[kColorSysBaseContainerOnSurface] = {kColorSysBaseContainer};
 +
-+  // Pure neutral WebUI & card surface hierarchy (no blue cast).
-+  mixer[kColorSysSurface] = {dark_mode ? SkColorSetRGB(0x1C, 0x1C, 0x1E)
++  // Distinct WebUI & card surface hierarchy.
++  mixer[kColorSysSurface] = {dark_mode ? SkColorSetRGB(0x11, 0x13, 0x19)
 +                                       : SK_ColorWHITE};
-+  mixer[kColorSysSurface1] = {dark_mode ? SkColorSetRGB(0x20, 0x20, 0x23)
-+                                        : SkColorSetRGB(0xFA, 0xFA, 0xFC)};
-+  mixer[kColorSysSurface2] = {dark_mode ? SkColorSetRGB(0x24, 0x24, 0x28)
-+                                        : SkColorSetRGB(0xF5, 0xF5, 0xF7)};
-+  mixer[kColorSysSurface3] = {dark_mode ? SkColorSetRGB(0x29, 0x29, 0x2D)
-+                                        : SkColorSetRGB(0xEF, 0xEF, 0xF2)};
-+  mixer[kColorSysSurface4] = {dark_mode ? SkColorSetRGB(0x2E, 0x2E, 0x33)
-+                                        : SkColorSetRGB(0xEA, 0xEA, 0xEF)};
-+  mixer[kColorSysSurface5] = {dark_mode ? SkColorSetRGB(0x34, 0x34, 0x3A)
-+                                        : SkColorSetRGB(0xE4, 0xE4, 0xE9)};
-+  mixer[kColorSysSurfaceVariant] = {dark_mode ? SkColorSetRGB(0x2C, 0x2C, 0x30)
-+                                              : SkColorSetRGB(0xE8, 0xE8, 0xED)};
++  mixer[kColorSysSurface1] = {dark_mode ? SkColorSetRGB(0x16, 0x19, 0x21)
++                                        : SkColorSetRGB(0xF9, 0xFA, 0xFC)};
++  mixer[kColorSysSurface2] = {dark_mode ? SkColorSetRGB(0x1A, 0x1E, 0x27)
++                                        : SkColorSetRGB(0xF3, 0xF5, 0xF9)};
++  mixer[kColorSysSurface3] = {dark_mode ? SkColorSetRGB(0x1F, 0x24, 0x2F)
++                                        : SkColorSetRGB(0xEC, 0xEF, 0xF5)};
++  mixer[kColorSysSurface4] = {dark_mode ? SkColorSetRGB(0x25, 0x2A, 0x37)
++                                        : SkColorSetRGB(0xE5, 0xE9, 0xF1)};
++  mixer[kColorSysSurface5] = {dark_mode ? SkColorSetRGB(0x2B, 0x31, 0x40)
++                                        : SkColorSetRGB(0xDD, 0xE2, 0xEC)};
++  mixer[kColorSysSurfaceVariant] = {dark_mode ? SkColorSetRGB(0x22, 0x27, 0x33)
++                                              : SkColorSetRGB(0xE4, 0xE8, 0xF0)};
 +  mixer[kColorSysNeutralContainer] = {
-+      dark_mode ? SkColorSetRGB(0x25, 0x25, 0x29)
-+                : SkColorSetRGB(0xF2, 0xF2, 0xF5)};
++      dark_mode ? SkColorSetRGB(0x1A, 0x1E, 0x27)
++                : SkColorSetRGB(0xED, 0xF0, 0xF6)};
 +  mixer[kColorSysOmniboxContainer] = {
-+      dark_mode ? SkColorSetRGB(0x18, 0x18, 0x1B)
-+                : SkColorSetRGB(0xEF, 0xEF, 0xF2)};
++      dark_mode ? SkColorSetRGB(0x0D, 0x0F, 0x14) : SK_ColorWHITE};
 +
-+  // Apple ink typography, SF-Symbol balanced icon tones, and hairline dividers.
-+  mixer[kColorSysOnSurface] = {dark_mode ? SkColorSetRGB(0xF5, 0xF5, 0xF7)
-+                                         : SkColorSetRGB(0x1D, 0x1D, 0x1F)};
++  // Typography, icon tones, and precision 1px architectural hairlines.
++  mixer[kColorSysOnSurface] = {dark_mode ? SkColorSetRGB(0xF1, 0xF5, 0xF9)
++                                         : SkColorSetRGB(0x0F, 0x17, 0x2A)};
 +  mixer[kColorSysOnSurfaceSecondary] = {
-+      dark_mode ? SkColorSetRGB(0xA1, 0xA1, 0xA6)
-+                : SkColorSetRGB(0x51, 0x51, 0x54)};
++      dark_mode ? SkColorSetRGB(0x94, 0xA3, 0xB8)
++                : SkColorSetRGB(0x47, 0x55, 0x69)};
 +  mixer[kColorSysOnSurfaceSubtle] = {
-+      dark_mode ? SkColorSetRGB(0x98, 0x98, 0x9D)
-+                : SkColorSetRGB(0x6E, 0x6E, 0x73)};
++      dark_mode ? SkColorSetRGB(0x7E, 0x8C, 0xA0)
++                : SkColorSetRGB(0x64, 0x74, 0x8B)};
 +  mixer[kColorSysOnHeaderPrimary] = {kColorSysOnSurface};
 +  mixer[kColorSysOnHeaderPrimaryInactive] = {kColorSysOnSurfaceSubtle};
-+  mixer[kColorSysOutline] = {dark_mode ? SkColorSetRGB(0x3D, 0x3D, 0x42)
-+                                       : SkColorSetRGB(0xD2, 0xD2, 0xD7)};
++  mixer[kColorSysOutline] = {dark_mode ? SkColorSetRGB(0x2D, 0x35, 0x45)
++                                       : SkColorSetRGB(0xCB, 0xD5, 0xE1)};
 +  mixer[kColorSysNeutralOutline] = {kColorSysOutline};
-+  mixer[kColorSysDivider] = {dark_mode ? SkColorSetRGB(0x33, 0x33, 0x38)
-+                                       : SkColorSetRGB(0xE2, 0xE2, 0xE7)};
++  mixer[kColorSysDivider] = {dark_mode ? SkColorSetRGB(0x21, 0x26, 0x33)
++                                       : SkColorSetRGB(0xDC, 0xE1, 0xEB)};
 +  mixer[kColorSysOnHeaderDivider] = {
-+      dark_mode ? SkColorSetARGB(0x24, 0xFF, 0xFF, 0xFF)
-+                : SkColorSetARGB(0x20, 0x1D, 0x1D, 0x1F)};
++      dark_mode ? SkColorSetARGB(0x20, 0xFF, 0xFF, 0xFF)
++                : SkColorSetARGB(0x1C, 0x0F, 0x17, 0x2A)};
 +  mixer[kColorSysOnHeaderDividerInactive] = {
-+      dark_mode ? SkColorSetARGB(0x18, 0xFF, 0xFF, 0xFF)
-+                : SkColorSetARGB(0x16, 0x1D, 0x1D, 0x1F)};
++      dark_mode ? SkColorSetARGB(0x14, 0xFF, 0xFF, 0xFF)
++                : SkColorSetARGB(0x12, 0x0F, 0x17, 0x2A)};
 +
-+  // Tactile hover states, focus ring, and classic macOS text selection tint.
++  // Tactile hover states, soft translucent arctic focus halo, and selection.
 +  mixer[kColorSysStateHeaderHover] = {
-+      dark_mode ? SkColorSetARGB(0x16, 0xFF, 0xFF, 0xFF)
-+                : SkColorSetARGB(0x10, 0x1D, 0x1D, 0x1F)};
-+  mixer[kColorSysStateFocusRing] = {kColorSysPrimary};
++      dark_mode ? SkColorSetARGB(0x1C, 0xFF, 0xFF, 0xFF)
++                : SkColorSetARGB(0x58, 0xFF, 0xFF, 0xFF)};
++  mixer[kColorSysStateFocusRing] = {
++      dark_mode ? SkColorSetARGB(0x8C, 0x38, 0xBD, 0xF8)
++                : SkColorSetARGB(0x78, 0x02, 0x84, 0xC7)};
 +  mixer[kColorSysStateTextHighlight] = {
-+      dark_mode ? SkColorSetRGB(0x1E, 0x4E, 0x8C)
-+                : SkColorSetRGB(0xB4, 0xD8, 0xFD)};
++      dark_mode ? SkColorSetRGB(0x15, 0x46, 0x6E)
++                : SkColorSetRGB(0xBA, 0xE6, 0xFD)};
 +  mixer[kColorSysStateOnTextHighlight] = {
-+      dark_mode ? SkColorSetRGB(0xF5, 0xF5, 0xF7)
-+                : SkColorSetRGB(0x1D, 0x1D, 0x1F)};
++      dark_mode ? SkColorSetRGB(0xF8, 0xFA, 0xFC)
++                : SkColorSetRGB(0x0F, 0x17, 0x2A)};
 +
    // If grayscale is specified the design intention is to apply the grayscale
    // overrides over the baseline palette.
@@ -115,7 +120,23 @@
    mixer[kColorToolbarInkDropHover] = {ui::kColorSysStateHoverOnSubtle};
 --- a/chrome/browser/ui/color/material_tab_strip_color_mixer.cc
 +++ b/chrome/browser/ui/color/material_tab_strip_color_mixer.cc
-@@ -76,15 +76,14 @@
+@@ -24,10 +24,12 @@
+   // color.
+   ui::ColorMixer& mixer = provider->AddMixer();
+   mixer[kColorDetachedTabBackgroundActiveFrameActive] = {
+-      dark_mode ? ui::kColorSysSurfaceVariant : ui::kColorSysBase};
+-  mixer[kColorTabBackgroundActiveFrameActive] = {ui::kColorSysBase};
++      ui::kColorSysBaseContainerElevated};
++  mixer[kColorTabBackgroundActiveFrameActive] = {
++      ui::kColorSysBaseContainerElevated};
+   mixer[kColorTabBackgroundActiveFrameInactive] = {
+-      kColorTabBackgroundActiveFrameActive};
++      dark_mode ? SkColorSetRGB(0x1A, 0x1E, 0x28)
++                : SkColorSetRGB(0xFA, 0xFB, 0xFD)};
+ 
+   mixer[kColorTabBackgroundInactiveFrameActive] = {ui::kColorSysHeader};
+   mixer[kColorTabBackgroundInactiveFrameInactive] = {
+@@ -76,15 +78,14 @@
    mixer[kColorTabDividerFrameActive] = {ui::kColorSysOnHeaderDivider};
    mixer[kColorTabDividerFrameInactive] = {ui::kColorSysOnHeaderDividerInactive};
  
@@ -136,6 +157,19 @@
  
    mixer[kColorTabSearchButtonCRForegroundFrameActive] = {
        ui::kColorSysOnSurfacePrimary};
+--- a/chrome/browser/ui/color/material_new_tab_page_color_mixer.cc
++++ b/chrome/browser/ui/color/material_new_tab_page_color_mixer.cc
+@@ -53,7 +53,9 @@
+       ui::kColorSysOnTonalContainer};
+   mixer[kColorNewTabPageAddShortcutBackgroundHovered] = {
+       ui::SetAlpha({ui::kColorSysOnSurface}, 0x14)};
+-  mixer[kColorNewTabPageBackground] = {ui::kColorSysBase};
++  mixer[kColorNewTabPageBackground] = {
++      dark_mode ? SkColorSetRGB(0x0E, 0x10, 0x15)
++                : SkColorSetRGB(0xF8, 0xFA, 0xFC)};
+   mixer[kColorNewTabPageBorder] = {ui::kColorSysBaseContainer};
+   mixer[kColorNewTabPageButtonBackground] = {ui::kColorSysTonalContainer};
+   mixer[kColorNewTabPageButtonBackgroundHovered] = {
 --- a/chrome/browser/ui/color/win/native_chrome_color_mixer_win.cc
 +++ b/chrome/browser/ui/color/win/native_chrome_color_mixer_win.cc
 @@ -335,12 +335,6 @@
@@ -269,15 +303,385 @@
  
  int TabStyle::GetTopCornerRadius() const {
 -  return 10;
-+  return 9;
++  return 8;
  }
  
  int TabStyle::GetBottomCornerRadius() const {
 -  return 12;
-+  return 9;
++  return 5;
  }
  
  int TabStyle::GetBottomExtensionWidth() const {
+--- a/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc
++++ b/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc
+@@ -87,253 +87,92 @@
+                                    tab_style()->GetSeparatorSize().width()) *
+                                   scale;
+ 
+-  // Selected, hover, and inactive tab fills are a detached squarcle tab.
+-  if (path_type == TabStyle::PathType::kHighlight ||
+-      path_type == TabStyle::PathType::kHitTest) {
+-    float top_left_corner_radius = content_corner_radius;
+-    float top_right_corner_radius = content_corner_radius;
+-    float bottom_left_corner_radius = content_corner_radius;
+-    float bottom_right_corner_radius = content_corner_radius;
+-    float tab_height = GetLayoutConstant(LayoutConstant::kTabHeight) * scale;
+-
+-    // The hit test extends the full height to make it easier to select tabs.
+-    if (path_type != TabStyle::PathType::kHitTest) {
+-      tab_height -= GetLayoutConstant(LayoutConstant::kTabStripPadding) * scale;
+-      tab_height -=
+-          GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap) * scale;
+-    }
+-
+-    // Don't round the bottom corners to avoid creating dead space between tabs.
+-    if (path_type == TabStyle::PathType::kHitTest) {
+-      bottom_left_corner_radius = 0;
+-      bottom_right_corner_radius = 0;
+-    }
+-
+-    float left = aligned_bounds.x() + extension_corner_radius;
+-    float top = aligned_bounds.y() +
+-                GetLayoutConstant(LayoutConstant::kTabStripPadding) * scale;
+-
+-    float right = aligned_bounds.right() - extension_corner_radius;
+-    const int bottom = top + tab_height;
+-
+-    BrowserFrameView* const browser_frame_view =
+-        delegate_->GetBrowserFrameView();
+-    const bool is_frame_condensed =
+-        browser_frame_view ? browser_frame_view->IsFrameCondensed() : false;
+-    // For maximized and full screen windows, extend the tab hit test to the top
+-    // of the tab, encompassing the top padding. This makes it easy to click on
+-    // tabs by moving the mouse to the top of the screen.
+-    if (path_type == TabStyle::PathType::kHitTest && is_frame_condensed) {
+-      top -= GetLayoutConstant(LayoutConstant::kTabStripPadding) * scale;
+-      // Don't round the top corners to avoid creating dead space between tabs.
+-      top_left_corner_radius = 0;
+-      top_right_corner_radius = 0;
+-    }
+-
+-    // While the tab is closing do not add extra space as it degrades the close
+-    // tab animation.
+-    if (!delegate_->IsClosing()) {
+-      // If the size of the space for the path is smaller than the size of a
+-      // favicon, if we are building a path for the hit test, or if we are
+-      // building a path for a split tab, expand to take the entire width of the
+-      // separator margins AND the separator.
+-      const bool limited_tab_space =
+-          (right - left) < (gfx::kFaviconSize * scale);
+-      const bool expand_into_left_separator =
+-          limited_tab_space || path_type == TabStyle::PathType::kHitTest ||
+-          delegate_->IsRightSplitTab();
+-      const bool expand_into_right_separator =
+-          limited_tab_space || path_type == TabStyle::PathType::kHitTest ||
+-          delegate_->IsLeftSplitTab();
+-      if (expand_into_left_separator) {
+-        left -= separator_overlap / 2.0;
+-      }
+-      if (expand_into_right_separator) {
+-        right += separator_overlap / 2.0;
+-      }
+-    }
+-
+-    if (delegate_->IsSplit()) {
+-      if (delegate_->IsLeftSplitTab()) {
+-        top_right_corner_radius = 0;
+-        bottom_right_corner_radius = 0;
+-      } else if (delegate_->IsRightSplitTab()) {
+-        top_left_corner_radius = 0;
+-        bottom_left_corner_radius = 0;
+-      }
+-    }
+-
+-    // Radii are clockwise from top left.
+-    const SkVector radii[4] = {
+-        SkVector(top_left_corner_radius, top_left_corner_radius),
+-        SkVector(top_right_corner_radius, top_right_corner_radius),
+-        SkVector(bottom_right_corner_radius, bottom_right_corner_radius),
+-        SkVector(bottom_left_corner_radius, bottom_left_corner_radius)};
+-
+-    SkPathBuilder path;
+-    path.addRRect(SkRRect::MakeRectRadii(
+-        SkRect::MakeLTRB(left, top, right, bottom), radii));
+-
+-    // Convert path to be relative to the tab origin.
+-    gfx::PointF origin(delegate_->GetView()->origin());
+-    origin.Scale(scale);
+-    path.offset(-origin.x(), -origin.y());
+-
+-    // Possibly convert back to DIPs.
+-    if (flags.render_units == TabStyle::RenderUnits::kDips && scale != 1.0f) {
+-      path.transform(SkMatrix::Scale(1.0f / scale, 1.0f / scale));
+-    }
+-
+-    return path.detach();
+-  }
+-
+-  // Compute `extension` as the width outside the separators.  This is a fixed
+-  // value equal to the normal corner radius.
+-  const float extension = extension_corner_radius;
++  // Oxygen floating island pill-card tabs: all horizontal tabs (including the
++  // active tab) render as detached rounded-rectangle cards floating inside the
++  // header trench without Chrome's flared concave S-curve bottom feet.
+   float top_left_corner_radius = content_corner_radius;
+   float top_right_corner_radius = content_corner_radius;
+-
+-  // Calculate the bounds of the actual path.
+-  const float left = aligned_bounds.x();
+-  const float right = aligned_bounds.right();
+-  float tab_top = aligned_bounds.y() +
+-                  GetLayoutConstant(LayoutConstant::kTabStripPadding) * scale;
+-  float tab_left = left + extension;
+-  float tab_right = right - extension;
+-
+-  // Overlap the toolbar below us so that gaps don't occur when rendering at
+-  // non-integral display scale factors.
+-  const float extended_bottom = aligned_bounds.bottom();
+-  const float bottom_extension =
+-      GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap) * scale;
+-  float tab_bottom = extended_bottom - bottom_extension;
+-
+-  // Path-specific adjustments:
+-  const float stroke_adjustment = stroke_thickness * scale;
+-  if (path_type == TabStyle::PathType::kActiveTab ||
+-      path_type == TabStyle::PathType::kBorder) {
+-    if (!delegate_->IsRightSplitTab()) {
+-      tab_left += 0.5f * stroke_adjustment;
++  float bottom_left_corner_radius = content_corner_radius;
++  float bottom_right_corner_radius = content_corner_radius;
++  float tab_height = GetLayoutConstant(LayoutConstant::kTabHeight) * scale;
++
++  // Inset floating pill cards vertically above the toolbar, while keeping
++  // the hit-test area full-height for Fitts' Law ergonomics.
++  if (path_type != TabStyle::PathType::kHitTest) {
++    tab_height -=
++        (4.0f + GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap)) *
++        scale;
++  }
++
++  // Don't round the bottom corners on hit-test to avoid dead space.
++  if (path_type == TabStyle::PathType::kHitTest) {
++    bottom_left_corner_radius = 0;
++    bottom_right_corner_radius = 0;
++  }
++
++  float left = aligned_bounds.x() + extension_corner_radius;
++  float top = aligned_bounds.y() + 5.0f * scale;
++
++  float right = aligned_bounds.right() - extension_corner_radius;
++  const int bottom = top + tab_height;
++
++  BrowserFrameView* const browser_frame_view =
++      delegate_->GetBrowserFrameView();
++  const bool is_frame_condensed =
++      browser_frame_view ? browser_frame_view->IsFrameCondensed() : false;
++  // For maximized and full screen windows, extend the tab hit test to the top
++  // of the tab, encompassing the top padding. This makes it easy to click on
++  // tabs by moving the mouse to the top of the screen.
++  if (path_type == TabStyle::PathType::kHitTest && is_frame_condensed) {
++    top -= GetLayoutConstant(LayoutConstant::kTabStripPadding) * scale;
++    // Don't round the top corners to avoid creating dead space between tabs.
++    top_left_corner_radius = 0;
++    top_right_corner_radius = 0;
++  }
++
++  // While the tab is closing do not add extra space as it degrades the close
++  // tab animation.
++  if (!delegate_->IsClosing()) {
++    // If the size of the space for the path is smaller than the size of a
++    // favicon, if we are building a path for the hit test, or if we are
++    // building a path for a split tab, expand to take the entire width of the
++    // separator margins AND the separator.
++    const bool limited_tab_space =
++        (right - left) < (gfx::kFaviconSize * scale);
++    const bool expand_into_left_separator =
++        limited_tab_space || path_type == TabStyle::PathType::kHitTest ||
++        delegate_->IsRightSplitTab();
++    const bool expand_into_right_separator =
++        limited_tab_space || path_type == TabStyle::PathType::kHitTest ||
++        delegate_->IsLeftSplitTab();
++    if (expand_into_left_separator) {
++      left -= separator_overlap / 2.0;
+     }
+-    if (!delegate_->IsLeftSplitTab()) {
+-      tab_right -= 0.5f * stroke_adjustment;
++    if (expand_into_right_separator) {
++      right += separator_overlap / 2.0;
+     }
+-    tab_top += 0.5f * stroke_adjustment;
+-    content_corner_radius -= 0.5f * stroke_adjustment;
+-    tab_bottom -= 0.5f * stroke_adjustment;
+-    extension_corner_radius -= 0.5f * stroke_adjustment;
+-  }
+-
+-  float left_extension_corner_radius = extension_corner_radius;
+-  if (delegate_->IsLeftSplitTab()) {
+-    top_right_corner_radius = 0;
+-    // Assign half of the tab overlap to each of the split tabs.
+-    tab_right = tab_right + extension - separator_overlap / 2.0;
+-    extension_corner_radius = 0;
+-  } else if (delegate_->IsRightSplitTab()) {
+-    top_left_corner_radius = 0;
+-    tab_left = tab_left - extension + separator_overlap / 2.0;
+-    left_extension_corner_radius = 0;
+-  }
++  }
++
++  if (delegate_->IsSplit()) {
++    if (delegate_->IsLeftSplitTab()) {
++      top_right_corner_radius = 0;
++      bottom_right_corner_radius = 0;
++    } else if (delegate_->IsRightSplitTab()) {
++      top_left_corner_radius = 0;
++      bottom_left_corner_radius = 0;
++    }
++  }
++
++  // Radii are clockwise from top left.
++  const SkVector radii[4] = {
++      SkVector(top_left_corner_radius, top_left_corner_radius),
++      SkVector(top_right_corner_radius, top_right_corner_radius),
++      SkVector(bottom_right_corner_radius, bottom_right_corner_radius),
++      SkVector(bottom_left_corner_radius, bottom_left_corner_radius)};
+ 
+   SkPathBuilder path;
+-  // Avoid mallocs at every new path verb by preallocating an
+-  // empirically-determined amount of space in the verb and point buffers.
+-  const int kMaxPathPoints = 20;
+-  path.incReserve(kMaxPathPoints);
+-
+-  // We will go clockwise from the lower left. We start in the overlap region,
+-  // preventing a gap between toolbar and tabstrip.
+-  // TODO(dfried): verify that the we actually want to start the stroke for
+-  // the exterior path outside the region; we might end up rendering an
+-  // extraneous descending pixel on displays with odd scaling and nonzero
+-  // stroke width.
+-
+-  if (path_type == TabStyle::PathType::kBorder && delegate_->IsSplit() &&
+-      !delegate_->IsLeftSplitTab()) {
+-    // Start with the top left side of the shape.
+-    path.moveTo(left, tab_top);
+-  } else {
+-    // Start with the left side of the shape.
+-    path.moveTo(left, extended_bottom);
+-
+-    // Draw the left edge of the extension.
+-    //   ╭─────────╮
+-    //   │ Content │
+-    // ┏─╯         ╰─┐
+-    if (tab_bottom != extended_bottom) {
+-      if (flags.should_paint_extension) {
+-        path.lineTo(left, tab_bottom);
+-      } else {
+-        path.moveTo(left, tab_bottom);
+-      }
+-    }
+-
+-    // Draw the bottom-left corner.
+-    //   ╭─────────╮
+-    //   │ Content │
+-    // ┌━╝         ╰─┐
+-    path.lineTo(tab_left - left_extension_corner_radius, tab_bottom);
+-    path.arcTo(
+-        SkVector(left_extension_corner_radius, left_extension_corner_radius), 0,
+-        SkPathBuilder::kSmall_ArcSize, SkPathDirection::kCCW,
+-        SkPoint(tab_left, tab_bottom - left_extension_corner_radius));
+-
+-    // Draw the ascender and top-left curve.
+-    //   ╔─────────╮
+-    //   ┃ Content │
+-    // ┌─╯         ╰─┐
+-    path.lineTo(tab_left, tab_top + top_left_corner_radius);
+-    path.arcTo(SkVector(top_left_corner_radius, top_left_corner_radius), 0,
+-               SkPathBuilder::kSmall_ArcSize, SkPathDirection::kCW,
+-               SkPoint(tab_left + top_left_corner_radius, tab_top));
+-  }
+-
+-  // Draw the top crossbar.
+-  //   ╭━━━━━━━━━╮
+-  //   │ Content │
+-  // ┌─╯         ╰─┐
+-  path.lineTo(tab_right - top_right_corner_radius, tab_top);
+-
+-  if (path_type == TabStyle::PathType::kBorder && delegate_->IsSplit() &&
+-      !delegate_->IsRightSplitTab()) {
+-    // Finish to the top right corner.
+-    path.lineTo(right, tab_top);
+-  } else {
+-    // Draw the top-right curve.
+-    //   ╭─────────╗
+-    //   │ Content │
+-    // ┌─╯         ╰─┐
+-    path.arcTo(SkVector(top_right_corner_radius, top_right_corner_radius), 0,
+-               SkPathBuilder::kSmall_ArcSize, SkPathDirection::kCW,
+-               SkPoint(tab_right, tab_top + top_right_corner_radius));
+-
+-    // Draw the descender and bottom-right corner.
+-    //   ╭─────────╮
+-    //   │ Content ┃
+-    // ┌─╯         ╚━┐
+-    path.lineTo(tab_right, tab_bottom - extension_corner_radius);
+-    path.arcTo(SkVector(extension_corner_radius, extension_corner_radius), 0,
+-               SkPathBuilder::kSmall_ArcSize, SkPathDirection::kCCW,
+-               SkPoint(tab_right + extension_corner_radius, tab_bottom));
+-    if (tab_bottom != extended_bottom) {
+-      path.lineTo(right, tab_bottom);
+-    }
+-
+-    // Draw anything remaining: the descender, the bottom right horizontal
+-    // stroke, or the right edge of the extension, depending on which
+-    // conditions fired above.
+-    //   ╭─────────╮
+-    //   │ Content │
+-    // ┌─╯         ╰─┓
+-    if (flags.should_paint_extension) {
+-      path.lineTo(right, extended_bottom);
+-    }
+-  }
+-
+-  if (path_type != TabStyle::PathType::kBorder) {
+-    path.close();
+-  }
++  path.addRRect(SkRRect::MakeRectRadii(
++      SkRect::MakeLTRB(left, top, right, bottom), radii));
+ 
+   // Convert path to be relative to the tab origin.
+   gfx::PointF origin(delegate_->GetView()->origin());
+@@ -808,6 +647,22 @@
+   if (hovered) {
+     PaintBackgroundHover(canvas, scale);
+   }
++
++  // Paint a crisp 1px specular glass perimeter border around the floating
++  // active island tab card (2px stroke clipped to fill_path => 1px inner rim).
++  if (selection_state == TabStyle::TabSelectionState::kActive) {
++    const SkColor active_bg =
++        GetCurrentTabBackgroundColor(selection_state, false);
++    const bool is_dark_tab = color_utils::IsDark(active_bg);
++    cc::PaintFlags rim_flags;
++    rim_flags.setAntiAlias(true);
++    rim_flags.setStyle(cc::PaintFlags::kStroke_Style);
++    rim_flags.setStrokeWidth(2.0f * scale);
++    rim_flags.setColor(is_dark_tab
++                           ? SkColorSetARGB(0x2A, 0xFF, 0xFF, 0xFF)
++                           : SkColorSetARGB(0x1E, 0x0F, 0x17, 0x2A));
++    canvas->DrawPath(fill_path, rim_flags);
++  }
+ }
+ 
+ void HorizontalTabStyleViews::PaintBackgroundHover(gfx::Canvas* canvas,
+--- a/chrome/browser/ui/views/tabs/tab_strip_control_button.cc
++++ b/chrome/browser/ui/views/tabs/tab_strip_control_button.cc
+@@ -203,7 +203,7 @@
+ }
+ 
+ int TabStripControlButton::GetCornerRadius() const {
+-  return TabStripControlButton::kButtonSize.width() / 2;
++  return 8;
+ }
+ 
+ int TabStripControlButton::GetFlatCornerRadius() const {
 --- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
 +++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
 @@ -144,6 +144,7 @@
@@ -307,7 +711,20 @@
  }
  
  // static
-@@ -1526,10 +1528,9 @@
+@@ -823,6 +825,12 @@
+   if (base::FeatureList::IsEnabled(features::kOmniboxResizingPrioritization)) {
+     preferred_width = std::max(preferred_width, min_width + omnibox_min_width);
+   }
++  if (!is_popup_mode_) {
++    // Safari-proportioned centered address capsule width on wide desktop
++    // monitors (scales down smoothly on narrower windows via FlexLayout).
++    constexpr int kOxygenPreferredOmniboxWidth = 760;
++    preferred_width = std::max(preferred_width, kOxygenPreferredOmniboxWidth);
++  }
+ 
+   return gfx::Size(preferred_width, height);
+ }
+@@ -1526,10 +1534,9 @@
  
    background_color_ = gfx::Tween::ColorValueBetween(opacity, normal, hovered);
    if (is_caret_visible) {
@@ -320,7 +737,7 @@
    } else if (input_in_progress && !high_contrast) {
      // Under CR23 guidelines, if the Omnibox is unfocused, but still contains
      // in-progress user input, the background color matches the popup (unless
-@@ -1551,6 +1552,11 @@
+@@ -1551,6 +1558,11 @@
      // but still contains in-progress user input, a unique border color will be
      // applied.
      border_color = color_provider->GetColor(kColorLocationBarBorderOnMismatch);
@@ -343,118 +760,124 @@
  }
  
  float ToolbarButton::GetCornerRadiusFor(ToolbarButton::Edge edge) const {
---- a/chrome/browser/ui/views/tabs/tab_strip_control_button.cc
-+++ b/chrome/browser/ui/views/tabs/tab_strip_control_button.cc
-@@ -203,7 +203,7 @@
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -471,7 +471,22 @@
+   }
+ 
+   if (location_bar_view) {
++    auto make_centering_spacer = []() {
++      auto spacer = std::make_unique<views::View>();
++      spacer->SetCanProcessEventsWithinSubtree(false);
++      spacer->SetProperty(views::kMarginsKey, gfx::Insets());
++      spacer->SetProperty(
++          views::kFlexBehaviorKey,
++          views::FlexSpecification(views::LayoutOrientation::kHorizontal,
++                                   views::MinimumFlexSizeRule::kScaleToZero,
++                                   views::MaximumFlexSizeRule::kUnbounded)
++              .WithOrder(2)
++              .WithWeight(1));
++      return spacer;
++    };
++    AddChildView(make_centering_spacer());
+     location_bar_view_ = AddChildView(std::move(location_bar_view));
++    AddChildView(make_centering_spacer());
+     location_bar_ = location_bar_view_;
+   } else {
+     location_bar_ = toolbar_webview_->GetLocationBar();
+@@ -611,6 +626,9 @@
+                                    browser_->GetProfile()->IsGuestSession();
+     else if (sab_value == "never")
+       show_avatar_toolbar_button = false;
++    else
++      show_avatar_toolbar_button = browser_->GetProfile()->IsIncognitoProfile() ||
++                                   browser_->GetProfile()->IsGuestSession();
+ 
+     avatar_->SetVisible(show_avatar_toolbar_button);
+   }
+@@ -1590,7 +1608,7 @@
+   // If kOmniboxResizingPrioritization is enabled, give the location bar the
+   // highest priority as it will first shrink down to its soft minimum but won't
+   // hit its hard minimum until all other items have dropped out.
+-  const int location_bar_flex_order =
++  [[maybe_unused]] const int location_bar_flex_order =
+       base::FeatureList::IsEnabled(features::kOmniboxResizingPrioritization)
+           ? 1
+           : kOrderOffset + 1;
+@@ -1600,8 +1618,8 @@
+   const views::FlexSpecification location_bar_flex_rule =
+       views::FlexSpecification(views::LayoutOrientation::kHorizontal,
+                                views::MinimumFlexSizeRule::kScaleToMinimum,
+-                               views::MaximumFlexSizeRule::kUnbounded)
+-          .WithOrder(location_bar_flex_order);
++                               views::MaximumFlexSizeRule::kPreferred)
++          .WithOrder(1);
+ 
+   layout_manager_ = SetLayoutManager(std::make_unique<views::FlexLayout>());
+ 
+--- a/chrome/browser/history/top_sites_factory.cc
++++ b/chrome/browser/history/top_sites_factory.cc
+@@ -86,7 +86,7 @@
+   }
+   return false;
+ #else
+-  return true;
++  return false;
+ #endif  // BUILDFLAG(IS_ANDROID)
+ }
+ #endif  // !BUILDFLAG(IS_ANDROID) || BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+--- a/chrome/browser/ui/pdf/infobar/pdf_infobar_controller.cc
++++ b/chrome/browser/ui/pdf/infobar/pdf_infobar_controller.cc
+@@ -52,22 +52,9 @@
+ 
+ // Returns true if `browser` supports being set as default and is a normal,
+ // non-incognito, non-isolated, non-guest browser.
+-bool IsAppropriateForInfoBar(BrowserWindowInterface* browser) {
+-#if BUILDFLAG(IS_WIN)
+-  // On Windows, some install modes don't support being set as default.
+-  if (!install_static::SupportsSetAsDefaultBrowser()) {
+-    return false;
+-  }
+-#endif  // BUILDFLAG(IS_WIN)
+-  if (browser->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
+-    return false;
+-  }
+-  const auto* profile = browser->GetProfile();
+-  if (profile->IsPrimaryOTRProfileWithRegularParent() ||
+-      profile->IsGuestSession()) {
+-    return false;
+-  }
+-  return true;
++bool IsAppropriateForInfoBar(BrowserWindowInterface* /*browser*/) {
++  // Oxygen suppresses the unsolicited startup PDF default-viewer prompt.
++  return false;
  }
  
- int TabStripControlButton::GetCornerRadius() const {
--  return TabStripControlButton::kButtonSize.width() / 2;
-+  return 8;
- }
+ }  // namespace
+--- a/chrome/browser/search/search.cc
++++ b/chrome/browser/search/search.cc
+@@ -176,7 +176,8 @@
+       return NewTabURLDetails(GURL(), NEW_TAB_URL_INCOGNITO);
+     }
  
- int TabStripControlButton::GetFlatCornerRadius() const {
---- a/chrome/browser/resources/new_tab_page_third_party/new_tab_page_third_party.html
-+++ b/chrome/browser/resources/new_tab_page_third_party/new_tab_page_third_party.html
-@@ -6,20 +6,35 @@
-     <title>$i18n{title}</title>
-     <style>
-       html {
--        --ntp-focus-shadow-color: rgba(var(--google-blue-600-rgb), .4);
--        --ntp-theme-text-color: var(--google-grey-800);
-+        --ntp-accent: #007AFF;
-+        --ntp-focus-shadow-color: rgba(0, 122, 255, 0.32);
-+        --ntp-theme-text-color: #1D1D1F;
-+        --ntp-muted-text-color: #6E6E73;
-+        --ntp-ambient-glow: rgba(0, 122, 255, 0.045);
-+        --ntp-ring-stroke: rgba(29, 29, 31, 0.16);
-+        --ntp-ring-accent: rgba(0, 122, 255, 0.42);
-         background-attachment: fixed;
-         background-color: $i18n{colorBackground};
-+        background-image: radial-gradient(
-+            ellipse 70% 45% at 50% 0%, var(--ntp-ambient-glow), transparent);
-         background-position: $i18n{backgroundPosition};
-         background-repeat: $i18n{backgroundTiling};
-+        font-family: -apple-system, BlinkMacSystemFont,
-+            "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
-+        -webkit-font-smoothing: antialiased;
-         height: 100%;
-         overflow: auto;
+-    const bool default_is_google = DefaultSearchProviderIsGoogle(profile);
++    [[maybe_unused]] const bool default_is_google =
++        DefaultSearchProviderIsGoogle(profile);
+ 
+ #if BUILDFLAG(IS_ANDROID)
+     const bool is_desktop_android = IsWebUiNtpEnabledForDesktopAndroid();
+@@ -196,9 +197,8 @@
        }
- 
-       @media (prefers-color-scheme: dark) {
-         html {
--          --ntp-focus-shadow-color: rgba(var(--google-blue-300-rgb), .5);
--          --ntp-theme-text-color: white;
-+          --ntp-accent: #0A84FF;
-+          --ntp-focus-shadow-color: rgba(10, 132, 255, 0.42);
-+          --ntp-theme-text-color: #F5F5F7;
-+          --ntp-muted-text-color: #98989D;
-+          --ntp-ambient-glow: rgba(10, 132, 255, 0.075);
-+          --ntp-ring-stroke: rgba(245, 245, 247, 0.20);
-+          --ntp-ring-accent: rgba(56, 189, 248, 0.50);
-         }
-       }
- 
-@@ -31,14 +46,45 @@
- 
-       body {
-         align-items: center;
-+        box-sizing: border-box;
-         display: flex;
--        height: 100vh;
-+        flex-direction: column;
-+        gap: 28px;
-         justify-content: center;
-         margin: 0;
-+        min-height: 100vh;
-+        padding: 32px 24px 64px;
-+      }
-+
-+      .oxygen-hero {
-+        align-items: center;
-+        display: flex;
-+        flex-direction: column;
-+        gap: 10px;
-+        opacity: 0.94;
-+        pointer-events: none;
-+        user-select: none;
-+      }
-+
-+      .oxygen-emblem {
-+        filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.16));
-+        height: 64px;
-+        width: 64px;
-+      }
-+
-+      .oxygen-wordmark {
-+        color: var(--ntp-theme-text-color);
-+        font-size: 19px;
-+        font-weight: 560;
-+        letter-spacing: -0.022em;
-+      }
-+
-+      html[has-custom-background] .oxygen-wordmark {
-+        text-shadow: 0 1px 12px rgba(0, 0, 0, 0.35);
-       }
- 
-       cr-most-visited {
--        --most-visited-focus-shadow: 0 0 0 2px var(--ntp-focus-shadow-color);
-+        --most-visited-focus-shadow: 0 0 0 3px var(--ntp-focus-shadow-color);
-         --most-visited-text-color: var(--ntp-theme-text-color);
-         --most-visited-text-shadow: none;
-       }
-@@ -50,6 +96,10 @@
-   </head>
-   <body>
-     <script type="module" src="strings.m.js"></script>
-+    <div class="oxygen-hero" aria-hidden="true">
-+      <img class="oxygen-emblem" src="oxygen_logo.png" alt="">
-+      <div class="oxygen-wordmark">Oxygen</div>
-+    </div>
-     <cr-most-visited></cr-most-visited>
-     <script type="module" src="new_tab_page_third_party.js"></script>
-     <link rel="stylesheet" href="chrome://resources/css/text_defaults_md.css">
+     }
+ #else
+-    const GURL local_url(default_is_google
+-                             ? chrome::ChromeUINewTabPageURLAsGURL()
+-                             : GURL(chrome::kChromeUINewTabPageThirdPartyURL));
++    // Oxygen: always use the minimal Oxygen NTP, whatever the search engine.
++    const GURL local_url(chrome::kChromeUINewTabPageThirdPartyURL);
+ #endif
+     return NewTabURLDetails(local_url, NEW_TAB_URL_VALID);
+   }
 --- a/chrome/browser/resources/new_tab_page_incognito_guest/incognito_and_guest_tab.css
 +++ b/chrome/browser/resources/new_tab_page_incognito_guest/incognito_and_guest_tab.css
 @@ -2,34 +2,45 @@
@@ -600,27 +1023,2052 @@
    ts_files = [ "new_tab_page_third_party.ts" ]
  
    mojo_files_deps = [ "//chrome/browser/ui/webui/new_tab_page_third_party:mojo_bindings_ts__generator" ]
---- a/chrome/browser/search/search.cc
-+++ b/chrome/browser/search/search.cc
-@@ -176,7 +176,8 @@
-       return NewTabURLDetails(GURL(), NEW_TAB_URL_INCOGNITO);
-     }
- 
--    const bool default_is_google = DefaultSearchProviderIsGoogle(profile);
-+    [[maybe_unused]] const bool default_is_google =
-+        DefaultSearchProviderIsGoogle(profile);
- 
- #if BUILDFLAG(IS_ANDROID)
-     const bool is_desktop_android = IsWebUiNtpEnabledForDesktopAndroid();
-@@ -196,9 +197,8 @@
+--- a/chrome/browser/resources/new_tab_page_third_party/new_tab_page_third_party.html
++++ b/chrome/browser/resources/new_tab_page_third_party/new_tab_page_third_party.html
+@@ -6,21 +6,69 @@
+     <title>$i18n{title}</title>
+     <style>
+       html {
+-        --ntp-focus-shadow-color: rgba(var(--google-blue-600-rgb), .4);
+-        --ntp-theme-text-color: var(--google-grey-800);
++        --ox-bg: #F8FAFC;
++        --ox-accent: #0284C7;
++        --ox-accent-hover: #0369A1;
++        --ox-accent-soft: rgba(2, 132, 199, 0.11);
++        --ox-accent-ring: rgba(2, 132, 199, 0.34);
++        --ox-text: #0F172A;
++        --ox-text-muted: #526075;
++        --ox-text-subtle: #7B8798;
++        --ox-surface: rgba(255, 255, 255, 0.86);
++        --ox-surface-elevated: #FFFFFF;
++        --ox-surface-recessed: #F1F5F9;
++        --ox-border: rgba(15, 23, 42, 0.09);
++        --ox-border-strong: rgba(15, 23, 42, 0.16);
++        --ox-specular: rgba(255, 255, 255, 0.9);
++        --ox-backdrop: rgba(15, 23, 42, 0.28);
++        --ox-shadow-lg: 0 24px 60px rgba(15, 23, 42, 0.16),
++            0 4px 16px rgba(15, 23, 42, 0.06);
++        --ox-shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.05);
++        --ox-glow-primary: rgba(2, 132, 199, 0.075);
++        --ox-glow-secondary: rgba(99, 102, 241, 0.045);
++        --ox-success-bg: rgba(16, 185, 129, 0.12);
++        --ox-success-text: #047857;
++        --ntp-theme-text-color: #0F172A;
++
+         background-attachment: fixed;
+         background-color: $i18n{colorBackground};
++        background-image:
++            radial-gradient(ellipse 68% 42% at 50% -4%, var(--ox-glow-primary), transparent 72%),
++            radial-gradient(ellipse 46% 36% at 82% 12%, var(--ox-glow-secondary), transparent 70%);
+         background-position: $i18n{backgroundPosition};
+         background-repeat: $i18n{backgroundTiling};
++        color: var(--ox-text);
++        font-family: "Segoe UI Variable Text", "Segoe UI Variable Display",
++            -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
++        -webkit-font-smoothing: antialiased;
+         height: 100%;
+         overflow: auto;
        }
-     }
- #else
--    const GURL local_url(default_is_google
--                             ? chrome::ChromeUINewTabPageURLAsGURL()
--                             : GURL(chrome::kChromeUINewTabPageThirdPartyURL));
-+    // Oxygen: always use the minimal Oxygen NTP, whatever the search engine.
-+    const GURL local_url(chrome::kChromeUINewTabPageThirdPartyURL);
- #endif
-     return NewTabURLDetails(local_url, NEW_TAB_URL_VALID);
+ 
+-      @media (prefers-color-scheme: dark) {
+-        html {
+-          --ntp-focus-shadow-color: rgba(var(--google-blue-300-rgb), .5);
+-          --ntp-theme-text-color: white;
+-        }
++      html[dark] {
++        --ox-bg: #0E1015;
++        --ox-accent: #38BDF8;
++        --ox-accent-hover: #7DD3FC;
++        --ox-accent-soft: rgba(56, 189, 248, 0.13);
++        --ox-accent-ring: rgba(56, 189, 248, 0.40);
++        --ox-text: #F1F5F9;
++        --ox-text-muted: #94A3B8;
++        --ox-text-subtle: #64748B;
++        --ox-surface: rgba(22, 26, 35, 0.86);
++        --ox-surface-elevated: #202531;
++        --ox-surface-recessed: #11141B;
++        --ox-border: rgba(255, 255, 255, 0.085);
++        --ox-border-strong: rgba(255, 255, 255, 0.16);
++        --ox-specular: rgba(255, 255, 255, 0.10);
++        --ox-backdrop: rgba(5, 7, 11, 0.62);
++        --ox-shadow-lg: 0 28px 72px rgba(0, 0, 0, 0.56),
++            0 4px 20px rgba(0, 0, 0, 0.34);
++        --ox-shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.26);
++        --ox-glow-primary: rgba(56, 189, 248, 0.095);
++        --ox-glow-secondary: rgba(99, 102, 241, 0.055);
++        --ox-success-bg: rgba(16, 185, 129, 0.16);
++        --ox-success-text: #6EE7B7;
++        --ntp-theme-text-color: #F1F5F9;
+       }
+ 
+       html[has-custom-background] {
+@@ -29,28 +77,934 @@
+             url(chrome://theme/IDR_THEME_NTP_BACKGROUND@2x?$i18n{themeId}) 2x);
+       }
+ 
++      * {
++        box-sizing: border-box;
++      }
++
+       body {
+         align-items: center;
+         display: flex;
+-        height: 100vh;
++        flex-direction: column;
++        gap: 28px;
+         justify-content: center;
+         margin: 0;
++        min-height: 100vh;
++        padding: 40px 24px 72px;
++        position: relative;
++      }
++
++      /* Top-right Studio trigger button */
++      .ox-topbar {
++        display: flex;
++        justify-content: flex-end;
++        left: 0;
++        padding: 18px 22px;
++        pointer-events: none;
++        position: fixed;
++        right: 0;
++        top: 0;
++        z-index: 10;
++      }
++
++      .ox-studio-pill {
++        align-items: center;
++        backdrop-filter: blur(16px);
++        background: var(--ox-surface);
++        border: 1px solid var(--ox-border);
++        border-radius: 999px;
++        box-shadow: var(--ox-shadow-sm), inset 0 1px 0 var(--ox-specular);
++        color: var(--ox-text-muted);
++        cursor: pointer;
++        display: inline-flex;
++        font: inherit;
++        font-size: 12.5px;
++        font-weight: 550;
++        gap: 7px;
++        letter-spacing: -0.01em;
++        padding: 7px 14px;
++        pointer-events: auto;
++        transition: border-color 150ms ease, color 150ms ease,
++            transform 150ms ease, background-color 150ms ease;
++      }
++
++      .ox-studio-pill:hover {
++        background: var(--ox-surface-elevated);
++        border-color: var(--ox-border-strong);
++        color: var(--ox-text);
++        transform: translateY(-1px);
++      }
++
++      .ox-studio-pill:focus-visible {
++        outline: 2px solid var(--ox-accent);
++        outline-offset: 2px;
++      }
++
++      .ox-studio-pill svg {
++        height: 14px;
++        opacity: 0.85;
++        width: 14px;
++      }
++
++      /* NTP Centerpiece Hero */
++      .oxygen-hero {
++        align-items: center;
++        display: flex;
++        flex-direction: column;
++        gap: 12px;
++        user-select: none;
++      }
++
++      .oxygen-emblem-ring {
++        align-items: center;
++        background: var(--ox-surface);
++        border: 1px solid var(--ox-border);
++        border-radius: 22px;
++        box-shadow: var(--ox-shadow-sm), inset 0 1px 0 var(--ox-specular);
++        display: flex;
++        height: 78px;
++        justify-content: center;
++        width: 78px;
++      }
++
++      .oxygen-emblem {
++        filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.20));
++        height: 54px;
++        width: 54px;
++      }
++
++      .oxygen-wordmark {
++        color: var(--ntp-theme-text-color);
++        font-size: 22px;
++        font-weight: 600;
++        letter-spacing: -0.028em;
++      }
++
++      .oxygen-tagline {
++        align-items: center;
++        background: var(--ox-surface);
++        border: 1px solid var(--ox-border);
++        border-radius: 999px;
++        color: var(--ox-text-muted);
++        display: inline-flex;
++        font-size: 11.5px;
++        font-weight: 500;
++        gap: 6px;
++        letter-spacing: 0.01em;
++        padding: 4px 12px;
++      }
++
++      .oxygen-tagline-dot {
++        background: var(--ox-accent);
++        border-radius: 50%;
++        box-shadow: 0 0 8px var(--ox-accent);
++        display: inline-block;
++        height: 6px;
++        width: 6px;
++      }
++
++      html[has-custom-background] .oxygen-wordmark {
++        text-shadow: 0 1px 12px rgba(0, 0, 0, 0.35);
+       }
+ 
+       cr-most-visited {
+-        --most-visited-focus-shadow: 0 0 0 2px var(--ntp-focus-shadow-color);
++        --most-visited-focus-shadow: 0 0 0 3px var(--ox-accent-ring);
+         --most-visited-text-color: var(--ntp-theme-text-color);
+         --most-visited-text-shadow: none;
+       }
+ 
+       html[has-custom-background] cr-most-visited {
+         --most-visited-text-shadow: 0 0 16px rgba(0, 0, 0, .3);
++      }
++
++      /* Onboarding & Customization Studio Modal */
++      .ox-overlay {
++        align-items: center;
++        backdrop-filter: blur(14px);
++        background: var(--ox-backdrop);
++        display: flex;
++        inset: 0;
++        justify-content: center;
++        opacity: 1;
++        padding: 24px;
++        position: fixed;
++        transition: opacity 180ms ease;
++        z-index: 100;
++      }
++
++      .ox-overlay[hidden] {
++        display: none;
++      }
++
++      .ox-modal {
++        backdrop-filter: blur(24px);
++        background: var(--ox-surface);
++        border: 1px solid var(--ox-border-strong);
++        border-radius: 22px;
++        box-shadow: var(--ox-shadow-lg), inset 0 1px 0 var(--ox-specular);
++        color: var(--ox-text);
++        display: flex;
++        flex-direction: column;
++        max-height: calc(100vh - 48px);
++        max-width: 640px;
++        overflow: hidden;
++        width: 100%;
++      }
++
++      .ox-modal-header {
++        align-items: center;
++        border-bottom: 1px solid var(--ox-border);
++        display: flex;
++        justify-content: space-between;
++        padding: 18px 24px;
++      }
++
++      .ox-brand-mini {
++        align-items: center;
++        display: flex;
++        font-size: 13.5px;
++        font-weight: 600;
++        gap: 9px;
++        letter-spacing: -0.015em;
++      }
++
++      .ox-brand-mini img {
++        height: 22px;
++        width: 22px;
++      }
++
++      .ox-steps-nav {
++        background: var(--ox-surface-recessed);
++        border: 1px solid var(--ox-border);
++        border-radius: 999px;
++        display: inline-flex;
++        gap: 2px;
++        padding: 3px;
++      }
++
++      .ox-step-tab {
++        background: transparent;
++        border: none;
++        border-radius: 999px;
++        color: var(--ox-text-muted);
++        cursor: pointer;
++        font: inherit;
++        font-size: 12px;
++        font-weight: 550;
++        padding: 5px 13px;
++        transition: background-color 140ms ease, color 140ms ease;
++      }
++
++      .ox-step-tab.active {
++        background: var(--ox-surface-elevated);
++        box-shadow: var(--ox-shadow-sm);
++        color: var(--ox-text);
++      }
++
++      .ox-modal-body {
++        display: flex;
++        flex-direction: column;
++        gap: 18px;
++        overflow-y: auto;
++        padding: 24px 26px;
++      }
++
++      .ox-step-pane[hidden] {
++        display: none;
++      }
++
++      .ox-step-heading h2 {
++        font-size: 20px;
++        font-weight: 620;
++        letter-spacing: -0.024em;
++        margin: 0 0 5px;
++      }
++
++      .ox-step-heading p {
++        color: var(--ox-text-muted);
++        font-size: 13.5px;
++        line-height: 1.45;
++        margin: 0;
++      }
++
++      /* Theme Preview Cards */
++      .ox-theme-grid {
++        display: grid;
++        gap: 12px;
++        grid-template-columns: repeat(3, minmax(0, 1fr));
++        margin-top: 16px;
++      }
++
++      @media (max-width: 560px) {
++        .ox-theme-grid {
++          grid-template-columns: 1fr;
++        }
++      }
++
++      .ox-theme-card {
++        align-items: stretch;
++        background: var(--ox-surface-elevated);
++        border: 1.5px solid var(--ox-border);
++        border-radius: 15px;
++        color: var(--ox-text);
++        cursor: pointer;
++        display: flex;
++        flex-direction: column;
++        font: inherit;
++        gap: 11px;
++        padding: 12px;
++        text-align: left;
++        transition: border-color 150ms ease, box-shadow 150ms ease,
++            transform 150ms ease;
++      }
++
++      .ox-theme-card:hover {
++        border-color: var(--ox-border-strong);
++        transform: translateY(-1px);
++      }
++
++      .ox-theme-card.selected {
++        border-color: var(--ox-accent);
++        box-shadow: 0 0 0 3px var(--ox-accent-soft);
++      }
++
++      .ox-theme-preview {
++        border: 1px solid rgba(128, 128, 128, 0.18);
++        border-radius: 10px;
++        display: flex;
++        flex-direction: column;
++        height: 82px;
++        overflow: hidden;
++        width: 100%;
++      }
++
++      .ox-preview-dark {
++        background: #0E1015;
++      }
++
++      .ox-preview-dark .ox-pv-header {
++        background: #0B0D11;
++      }
++
++      .ox-preview-dark .ox-pv-tab {
++        background: #202531;
++        border: 1px solid rgba(255, 255, 255, 0.12);
++      }
++
++      .ox-preview-dark .ox-pv-toolbar {
++        background: #14171F;
++        border-bottom: 1px solid #262C3A;
++      }
++
++      .ox-preview-dark .ox-pv-omnibox {
++        background: #0D0F14;
++        border: 1px solid rgba(56, 189, 248, 0.45);
++      }
++
++      .ox-preview-dark .ox-pv-ring {
++        border-color: #38BDF8;
++      }
++
++      .ox-preview-light {
++        background: #F8FAFC;
++      }
++
++      .ox-preview-light .ox-pv-header {
++        background: #E3E7EE;
++      }
++
++      .ox-preview-light .ox-pv-tab {
++        background: #FFFFFF;
++        border: 1px solid rgba(15, 23, 42, 0.10);
++      }
++
++      .ox-preview-light .ox-pv-toolbar {
++        background: #F2F4F8;
++        border-bottom: 1px solid #D8DEE8;
++      }
++
++      .ox-preview-light .ox-pv-omnibox {
++        background: #FFFFFF;
++        border: 1px solid rgba(2, 132, 199, 0.42);
++      }
++
++      .ox-preview-light .ox-pv-ring {
++        border-color: #0284C7;
++      }
++
++      .ox-preview-system {
++        background: linear-gradient(115deg, #0E1015 50%, #F8FAFC 50.5%);
++      }
++
++      .ox-preview-system .ox-pv-header {
++        background: linear-gradient(115deg, #0B0D11 50%, #E3E7EE 50.5%);
++      }
++
++      .ox-preview-system .ox-pv-tab {
++        background: #202531;
++        border: 1px solid rgba(255, 255, 255, 0.15);
++      }
++
++      .ox-preview-system .ox-pv-toolbar {
++        background: linear-gradient(115deg, #14171F 50%, #F2F4F8 50.5%);
++        border-bottom: 1px solid rgba(128, 128, 128, 0.22);
++      }
++
++      .ox-preview-system .ox-pv-omnibox {
++        background: rgba(128, 128, 128, 0.18);
++        border: 1px solid rgba(56, 189, 248, 0.45);
++      }
++
++      .ox-preview-system .ox-pv-ring {
++        border-color: #38BDF8;
++      }
++
++      .ox-pv-header {
++        align-items: center;
++        display: flex;
++        height: 20px;
++        padding: 3px 6px;
++      }
++
++      .ox-pv-tab {
++        border-radius: 4px;
++        height: 13px;
++        width: 44px;
++      }
++
++      .ox-pv-toolbar {
++        align-items: center;
++        display: flex;
++        height: 19px;
++        justify-content: center;
++        padding: 0 12px;
++      }
++
++      .ox-pv-omnibox {
++        border-radius: 999px;
++        height: 10px;
++        width: 68%;
++      }
++
++      .ox-pv-canvas {
++        align-items: center;
++        display: flex;
++        flex: 1;
++        justify-content: center;
++      }
++
++      .ox-pv-ring {
++        border: 2.5px solid;
++        border-radius: 50%;
++        height: 16px;
++        opacity: 0.9;
++        width: 16px;
++      }
++
++      .ox-theme-meta {
++        display: flex;
++        flex-direction: column;
++        gap: 3px;
++      }
++
++      .ox-theme-title-row {
++        align-items: center;
++        display: flex;
++        justify-content: space-between;
++      }
++
++      .ox-theme-name {
++        font-size: 13.5px;
++        font-weight: 600;
++        letter-spacing: -0.01em;
++      }
++
++      .ox-theme-check {
++        align-items: center;
++        background: var(--ox-accent);
++        border-radius: 50%;
++        color: #0B0D11;
++        display: none;
++        font-size: 10px;
++        font-weight: 700;
++        height: 17px;
++        justify-content: center;
++        width: 17px;
++      }
++
++      html:not([dark]) .ox-theme-check {
++        color: #FFFFFF;
++      }
++
++      .ox-theme-card.selected .ox-theme-check {
++        display: inline-flex;
++      }
++
++      .ox-theme-desc {
++        color: var(--ox-text-muted);
++        font-size: 11.5px;
++        line-height: 1.35;
++      }
++
++      .ox-future-themes-note {
++        align-items: center;
++        background: var(--ox-surface-recessed);
++        border: 1px dashed var(--ox-border-strong);
++        border-radius: 12px;
++        color: var(--ox-text-muted);
++        display: flex;
++        font-size: 12px;
++        gap: 10px;
++        margin-top: 14px;
++        padding: 10px 14px;
++      }
++
++      .ox-future-swatches {
++        display: inline-flex;
++        flex-shrink: 0;
++        gap: 5px;
++      }
++
++      .ox-future-swatch {
++        border: 1px solid var(--ox-border-strong);
++        border-radius: 50%;
++        height: 12px;
++        width: 12px;
++      }
++
++      /* Step 2: Browser Import */
++      .ox-browser-list {
++        display: grid;
++        gap: 9px;
++        grid-template-columns: repeat(2, minmax(0, 1fr));
++        margin-top: 14px;
++      }
++
++      @media (max-width: 540px) {
++        .ox-browser-list {
++          grid-template-columns: 1fr;
++        }
++      }
++
++      .ox-browser-card {
++        align-items: center;
++        background: var(--ox-surface-elevated);
++        border: 1.5px solid var(--ox-border);
++        border-radius: 13px;
++        color: var(--ox-text);
++        cursor: pointer;
++        display: flex;
++        font: inherit;
++        gap: 11px;
++        padding: 11px 13px;
++        text-align: left;
++        transition: border-color 140ms ease, box-shadow 140ms ease;
++      }
++
++      .ox-browser-card:hover {
++        border-color: var(--ox-border-strong);
++      }
++
++      .ox-browser-card.selected {
++        border-color: var(--ox-accent);
++        box-shadow: 0 0 0 3px var(--ox-accent-soft);
++      }
++
++      .ox-browser-badge {
++        align-items: center;
++        background: var(--ox-accent-soft);
++        border-radius: 10px;
++        color: var(--ox-accent);
++        display: flex;
++        flex-shrink: 0;
++        font-size: 13px;
++        font-weight: 700;
++        height: 34px;
++        justify-content: center;
++        width: 34px;
++      }
++
++      .ox-browser-info {
++        display: flex;
++        flex-direction: column;
++        gap: 2px;
++        min-width: 0;
++      }
++
++      .ox-browser-name {
++        font-size: 13px;
++        font-weight: 600;
++        overflow: hidden;
++        text-overflow: ellipsis;
++        white-space: nowrap;
++      }
++
++      .ox-browser-profile {
++        color: var(--ox-text-muted);
++        font-size: 11.5px;
++        overflow: hidden;
++        text-overflow: ellipsis;
++        white-space: nowrap;
++      }
++
++      .ox-empty-browsers {
++        background: var(--ox-surface-recessed);
++        border: 1px solid var(--ox-border);
++        border-radius: 12px;
++        color: var(--ox-text-muted);
++        font-size: 12.5px;
++        margin-top: 14px;
++        padding: 14px 16px;
++      }
++
++      .ox-import-types {
++        background: var(--ox-surface-recessed);
++        border: 1px solid var(--ox-border);
++        border-radius: 13px;
++        display: grid;
++        gap: 8px;
++        grid-template-columns: repeat(2, minmax(0, 1fr));
++        margin-top: 12px;
++        padding: 12px 14px;
++      }
++
++      .ox-import-types[hidden] {
++        display: none;
++      }
++
++      .ox-type-option {
++        align-items: center;
++        color: var(--ox-text);
++        cursor: pointer;
++        display: flex;
++        font-size: 12.5px;
++        font-weight: 500;
++        gap: 8px;
++        user-select: none;
++      }
++
++      .ox-type-option.disabled {
++        color: var(--ox-text-subtle);
++        cursor: not-allowed;
++        opacity: 0.6;
++      }
++
++      .ox-type-option input[type="checkbox"] {
++        accent-color: var(--ox-accent);
++        cursor: inherit;
++        height: 15px;
++        margin: 0;
++        width: 15px;
++      }
++
++      .ox-html-import-bar {
++        align-items: center;
++        background: var(--ox-surface-recessed);
++        border: 1px solid var(--ox-border);
++        border-radius: 12px;
++        display: flex;
++        justify-content: space-between;
++        margin-top: 12px;
++        padding: 10px 14px;
++      }
++
++      .ox-html-import-text {
++        color: var(--ox-text-muted);
++        font-size: 12px;
++      }
++
++      .ox-status-banner {
++        align-items: center;
++        border-radius: 11px;
++        display: flex;
++        font-size: 12.5px;
++        font-weight: 550;
++        gap: 8px;
++        margin-top: 12px;
++        padding: 10px 14px;
++      }
++
++      .ox-status-banner[hidden] {
++        display: none;
++      }
++
++      .ox-status-banner.success {
++        background: var(--ox-success-bg);
++        color: var(--ox-success-text);
++      }
++
++      .ox-status-banner.info {
++        background: var(--ox-accent-soft);
++        color: var(--ox-accent);
++      }
++
++      /* Modal Footer & Buttons */
++      .ox-modal-footer {
++        align-items: center;
++        border-top: 1px solid var(--ox-border);
++        display: flex;
++        gap: 10px;
++        justify-content: space-between;
++        padding: 16px 24px;
++      }
++
++      .ox-footer-right {
++        display: flex;
++        gap: 9px;
++      }
++
++      .ox-btn {
++        align-items: center;
++        border-radius: 10px;
++        cursor: pointer;
++        display: inline-flex;
++        font: inherit;
++        font-size: 13px;
++        font-weight: 580;
++        gap: 6px;
++        justify-content: center;
++        padding: 8px 16px;
++        transition: background-color 140ms ease, border-color 140ms ease,
++            opacity 140ms ease, transform 120ms ease;
++      }
++
++      .ox-btn:disabled {
++        cursor: not-allowed;
++        opacity: 0.5;
++      }
++
++      .ox-btn-ghost {
++        background: transparent;
++        border: 1px solid transparent;
++        color: var(--ox-text-muted);
++      }
++
++      .ox-btn-ghost:hover:not(:disabled) {
++        background: var(--ox-surface-recessed);
++        color: var(--ox-text);
++      }
++
++      .ox-btn-secondary {
++        background: var(--ox-surface-elevated);
++        border: 1px solid var(--ox-border-strong);
++        color: var(--ox-text);
++      }
++
++      .ox-btn-secondary:hover:not(:disabled) {
++        border-color: var(--ox-accent);
++      }
++
++      .ox-btn-primary {
++        background: var(--ox-accent);
++        border: 1px solid transparent;
++        color: #071018;
++        font-weight: 620;
++      }
++
++      html:not([dark]) .ox-btn-primary {
++        color: #FFFFFF;
++      }
++
++      .ox-btn-primary:hover:not(:disabled) {
++        background: var(--ox-accent-hover);
+       }
+     </style>
+   </head>
+   <body>
+     <script type="module" src="strings.m.js"></script>
++
++    <div class="ox-topbar">
++      <button id="openStudioBtn" class="ox-studio-pill" type="button"
++          title="Customize Oxygen theme or import browser data">
++        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
++            stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
++            aria-hidden="true">
++          <circle cx="12" cy="12" r="9"></circle>
++          <path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" opacity="0.28"></path>
++        </svg>
++        <span>Theme &amp; Import</span>
++      </button>
++    </div>
++
++    <div class="oxygen-hero">
++      <div class="oxygen-emblem-ring" aria-hidden="true">
++        <img class="oxygen-emblem" src="oxygen_logo.png" alt="">
++      </div>
++      <div class="oxygen-wordmark">Oxygen</div>
++      <div class="oxygen-tagline">
++        <span class="oxygen-tagline-dot" aria-hidden="true"></span>
++        <span>Zero telemetry &middot; Private by design</span>
++      </div>
++    </div>
++
+     <cr-most-visited></cr-most-visited>
++
++    <!-- First-Run Onboarding & Customization Studio -->
++    <div id="studioOverlay" class="ox-overlay" hidden role="dialog"
++        aria-modal="true" aria-labelledby="studioTitle">
++      <div class="ox-modal">
++        <div class="ox-modal-header">
++          <div class="ox-brand-mini">
++            <img src="oxygen_logo.png" alt="">
++            <span id="studioTitle">Welcome to Oxygen</span>
++          </div>
++          <div class="ox-steps-nav" role="tablist">
++            <button id="stepTabTheme" class="ox-step-tab active"
++                type="button" role="tab" aria-selected="true">
++              1 &middot; Theme
++            </button>
++            <button id="stepTabImport" class="ox-step-tab"
++                type="button" role="tab" aria-selected="false">
++              2 &middot; Import
++            </button>
++          </div>
++        </div>
++
++        <div class="ox-modal-body">
++          <!-- Step 1: Theme Picker -->
++          <section id="stepPaneTheme" class="ox-step-pane">
++            <div class="ox-step-heading">
++              <h2>Choose your workspace theme</h2>
++              <p>Pick a custom architectural palette. Oxygen updates your tabs,
++                 address capsule, and surfaces immediately.</p>
++            </div>
++
++            <div class="ox-theme-grid">
++              <button class="ox-theme-card" type="button"
++                  data-theme-id="obsidian_dark">
++                <div class="ox-theme-preview ox-preview-dark" aria-hidden="true">
++                  <div class="ox-pv-header"><div class="ox-pv-tab"></div></div>
++                  <div class="ox-pv-toolbar"><div class="ox-pv-omnibox"></div></div>
++                  <div class="ox-pv-canvas"><div class="ox-pv-ring"></div></div>
++                </div>
++                <div class="ox-theme-meta">
++                  <div class="ox-theme-title-row">
++                    <span class="ox-theme-name">Obsidian Dark</span>
++                    <span class="ox-theme-check">&#10003;</span>
++                  </div>
++                  <span class="ox-theme-desc">
++                    Deep trench header, floating slate cards &amp; Arctic Cyan glow
++                  </span>
++                </div>
++              </button>
++
++              <button class="ox-theme-card" type="button"
++                  data-theme-id="ceramic_light">
++                <div class="ox-theme-preview ox-preview-light" aria-hidden="true">
++                  <div class="ox-pv-header"><div class="ox-pv-tab"></div></div>
++                  <div class="ox-pv-toolbar"><div class="ox-pv-omnibox"></div></div>
++                  <div class="ox-pv-canvas"><div class="ox-pv-ring"></div></div>
++                </div>
++                <div class="ox-theme-meta">
++                  <div class="ox-theme-title-row">
++                    <span class="ox-theme-name">Ceramic White</span>
++                    <span class="ox-theme-check">&#10003;</span>
++                  </div>
++                  <span class="ox-theme-desc">
++                    Anodized silver frame, crisp ceramic islands &amp; Alpine Blue
++                  </span>
++                </div>
++              </button>
++
++              <button class="ox-theme-card" type="button"
++                  data-theme-id="system">
++                <div class="ox-theme-preview ox-preview-system" aria-hidden="true">
++                  <div class="ox-pv-header"><div class="ox-pv-tab"></div></div>
++                  <div class="ox-pv-toolbar"><div class="ox-pv-omnibox"></div></div>
++                  <div class="ox-pv-canvas"><div class="ox-pv-ring"></div></div>
++                </div>
++                <div class="ox-theme-meta">
++                  <div class="ox-theme-title-row">
++                    <span class="ox-theme-name">Match System</span>
++                    <span class="ox-theme-check">&#10003;</span>
++                  </div>
++                  <span class="ox-theme-desc">
++                    Follows your Windows dark and light schedule automatically
++                  </span>
++                </div>
++              </button>
++            </div>
++
++            <div class="ox-future-themes-note">
++              <span class="ox-future-swatches" aria-hidden="true">
++                <span class="ox-future-swatch" style="background:#1E293B"></span>
++                <span class="ox-future-swatch" style="background:#000000"></span>
++                <span class="ox-future-swatch" style="background:#EAE4DA"></span>
++              </span>
++              <span>More curated palettes (Nordic Frost, True OLED, Warm Sand)
++                    are planned for upcoming Oxygen releases.</span>
++            </div>
++          </section>
++
++          <!-- Step 2: Browser Data Importer -->
++          <section id="stepPaneImport" class="ox-step-pane" hidden>
++            <div class="ox-step-heading">
++              <h2>Import from another browser</h2>
++              <p>Transfer bookmarks, browsing history, and autofill locally
++                 from Chrome, Firefox, Brave, Opera, Edge, or Vivaldi.</p>
++            </div>
++
++            <div id="browserList" class="ox-browser-list"></div>
++            <div id="emptyBrowsersMsg" class="ox-empty-browsers" hidden>
++              No other installed browser profiles were detected automatically.
++              You can still import any browser's exported bookmarks HTML file
++              below.
++            </div>
++
++            <div id="importTypesBox" class="ox-import-types" hidden>
++              <label id="optFavoritesWrap" class="ox-type-option">
++                <input id="chkFavorites" type="checkbox" checked>
++                <span>Bookmarks &amp; Favorites</span>
++              </label>
++              <label id="optHistoryWrap" class="ox-type-option">
++                <input id="chkHistory" type="checkbox" checked>
++                <span>Browsing History</span>
++              </label>
++              <label id="optAutofillWrap" class="ox-type-option">
++                <input id="chkAutofill" type="checkbox" checked>
++                <span>Autofill Form Data</span>
++              </label>
++              <label id="optPasswordsWrap" class="ox-type-option">
++                <input id="chkPasswords" type="checkbox">
++                <span id="lblPasswords">Saved Passwords</span>
++              </label>
++            </div>
++
++            <div class="ox-html-import-bar">
++              <span class="ox-html-import-text">
++                Have an exported bookmarks backup?
++              </span>
++              <button id="importHtmlBtn" class="ox-btn ox-btn-secondary"
++                  type="button">
++                Import HTML File&hellip;
++              </button>
++            </div>
++
++            <div id="importStatus" class="ox-status-banner" hidden></div>
++          </section>
++        </div>
++
++        <div class="ox-modal-footer">
++          <button id="skipOrCloseBtn" class="ox-btn ox-btn-ghost" type="button">
++            Skip Setup
++          </button>
++          <div class="ox-footer-right">
++            <button id="backToThemeBtn" class="ox-btn ox-btn-secondary"
++                type="button" hidden>
++              Back
++            </button>
++            <button id="nextToImportBtn" class="ox-btn ox-btn-primary"
++                type="button">
++              Continue to Import &rarr;
++            </button>
++            <button id="runImportBtn" class="ox-btn ox-btn-primary"
++                type="button" hidden>
++              Import &amp; Finish
++            </button>
++          </div>
++        </div>
++      </div>
++    </div>
++
+     <script type="module" src="new_tab_page_third_party.js"></script>
+     <link rel="stylesheet" href="chrome://resources/css/text_defaults_md.css">
+   </body>
+--- a/chrome/browser/resources/new_tab_page_third_party/new_tab_page_third_party.ts
++++ b/chrome/browser/resources/new_tab_page_third_party/new_tab_page_third_party.ts
+@@ -7,20 +7,23 @@
+ import {assert} from 'chrome://resources/js/assert.js';
+ import {skColorToRgba} from 'chrome://resources/js/color_utils.js';
+ 
++import type {ImportableBrowser, OnboardingState, Theme} from './new_tab_page_third_party.mojom-webui.js';
+ import {browserProxyFactory} from './new_tab_page_third_party.mojom-webui.js';
+ 
+-
+ const {callbackRouter, handler} = browserProxyFactory.getInstance();
+ 
+-callbackRouter.setTheme.addListener(theme => {
++callbackRouter.setTheme.addListener((theme: Theme) => {
+   const html = document.documentElement;
+   html.toggleAttribute('has-custom-background', theme.hasCustomBackground);
++  html.toggleAttribute('dark', theme.isDark);
+   const style = html.style;
+   style.backgroundColor = theme.colorBackground;
+   const backgroundImage = `image-set(
+       url(chrome://theme/IDR_THEME_NTP_BACKGROUND?${theme.id}) 1x,
+       url(chrome://theme/IDR_THEME_NTP_BACKGROUND@2x?${theme.id}) 2x)`;
+-  style.backgroundImage = theme.hasCustomBackground ? backgroundImage : 'unset';
++  // Leave style.backgroundImage empty when no custom wallpaper is set so
++  // Oxygen's CSS radial ambient lighting remains visible.
++  style.backgroundImage = theme.hasCustomBackground ? backgroundImage : '';
+   style.backgroundRepeat = theme.backgroundTiling;
+   style.backgroundPosition = theme.backgroundPosition;
+   style.setProperty('--ntp-theme-text-color', skColorToRgba(theme.textColor));
+@@ -30,3 +33,354 @@
+   mostVisitedElement.theme = theme.mostVisited;
+ });
+ handler.updateTheme();
++
++// Oxygen First-Run Onboarding & Theme/Import Studio controller.
++function getEl<T extends HTMLElement>(id: string): T {
++  const el = document.getElementById(id) as T | null;
++  assert(el);
++  return el;
++}
++
++const studioOverlay = getEl<HTMLDivElement>('studioOverlay');
++const studioTitle = getEl<HTMLSpanElement>('studioTitle');
++const openStudioBtn = getEl<HTMLButtonElement>('openStudioBtn');
++const stepTabTheme = getEl<HTMLButtonElement>('stepTabTheme');
++const stepTabImport = getEl<HTMLButtonElement>('stepTabImport');
++const stepPaneTheme = getEl<HTMLElement>('stepPaneTheme');
++const stepPaneImport = getEl<HTMLElement>('stepPaneImport');
++const browserListEl = getEl<HTMLDivElement>('browserList');
++const emptyBrowsersMsg = getEl<HTMLDivElement>('emptyBrowsersMsg');
++const importTypesBox = getEl<HTMLDivElement>('importTypesBox');
++const optFavoritesWrap = getEl<HTMLLabelElement>('optFavoritesWrap');
++const optHistoryWrap = getEl<HTMLLabelElement>('optHistoryWrap');
++const optAutofillWrap = getEl<HTMLLabelElement>('optAutofillWrap');
++const optPasswordsWrap = getEl<HTMLLabelElement>('optPasswordsWrap');
++const chkFavorites = getEl<HTMLInputElement>('chkFavorites');
++const chkHistory = getEl<HTMLInputElement>('chkHistory');
++const chkAutofill = getEl<HTMLInputElement>('chkAutofill');
++const chkPasswords = getEl<HTMLInputElement>('chkPasswords');
++const lblPasswords = getEl<HTMLSpanElement>('lblPasswords');
++const importHtmlBtn = getEl<HTMLButtonElement>('importHtmlBtn');
++const importStatus = getEl<HTMLDivElement>('importStatus');
++const skipOrCloseBtn = getEl<HTMLButtonElement>('skipOrCloseBtn');
++const backToThemeBtn = getEl<HTMLButtonElement>('backToThemeBtn');
++const nextToImportBtn = getEl<HTMLButtonElement>('nextToImportBtn');
++const runImportBtn = getEl<HTMLButtonElement>('runImportBtn');
++
++let onboardingCompleted = false;
++let currentThemeId = 'system';
++let detectedBrowsers: ImportableBrowser[] = [];
++let selectedBrowserIndex: number | null = null;
++let currentStep: 'theme' | 'import' = 'theme';
++let importBusy = false;
++
++function monogramForBrowser(name: string): string {
++  const lower = name.toLowerCase();
++  if (lower.includes('opera gx')) {
++    return 'GX';
++  }
++  if (lower.includes('chrome')) {
++    return 'Ch';
++  }
++  if (lower.includes('firefox')) {
++    return 'Fx';
++  }
++  if (lower.includes('brave')) {
++    return 'Br';
++  }
++  if (lower.includes('opera')) {
++    return 'Op';
++  }
++  if (lower.includes('edge')) {
++    return 'Ed';
++  }
++  if (lower.includes('vivaldi')) {
++    return 'Vv';
++  }
++  return name.slice(0, 2).toUpperCase() || 'Br';
++}
++
++function updateSelectedThemeUI(themeId: string) {
++  currentThemeId = themeId;
++  const cards =
++      document.querySelectorAll<HTMLButtonElement>('.ox-theme-card');
++  for (const card of cards) {
++    card.classList.toggle('selected', card.dataset['themeId'] === themeId);
++  }
++}
++
++function setStatusBanner(kind: 'info' | 'success' | 'hidden', text = '') {
++  if (kind === 'hidden' || !text) {
++    importStatus.hidden = true;
++    importStatus.textContent = '';
++    importStatus.className = 'ox-status-banner';
++    return;
++  }
++  importStatus.hidden = false;
++  importStatus.className = `ox-status-banner ${kind}`;
++  importStatus.textContent = text;
++}
++
++function updateCategoryCheckboxes() {
++  const selected =
++      detectedBrowsers.find(b => b.index === selectedBrowserIndex) || null;
++  if (!selected) {
++    importTypesBox.hidden = true;
++    runImportBtn.disabled = true;
++    return;
++  }
++
++  importTypesBox.hidden = false;
++
++  chkFavorites.disabled = !selected.supportsFavorites;
++  chkFavorites.checked = selected.supportsFavorites;
++  optFavoritesWrap.classList.toggle('disabled', !selected.supportsFavorites);
++
++  chkHistory.disabled = !selected.supportsHistory;
++  chkHistory.checked = selected.supportsHistory;
++  optHistoryWrap.classList.toggle('disabled', !selected.supportsHistory);
++
++  chkAutofill.disabled = !selected.supportsAutofill;
++  chkAutofill.checked = selected.supportsAutofill;
++  optAutofillWrap.classList.toggle('disabled', !selected.supportsAutofill);
++
++  chkPasswords.disabled = !selected.supportsPasswords;
++  chkPasswords.checked = selected.supportsPasswords;
++  optPasswordsWrap.classList.toggle('disabled', !selected.supportsPasswords);
++  lblPasswords.textContent = selected.supportsPasswords ?
++      'Saved Passwords' :
++      'Saved Passwords (OS-locked)';
++
++  syncRunImportButtonState();
++}
++
++function syncRunImportButtonState() {
++  if (importBusy || selectedBrowserIndex === null) {
++    runImportBtn.disabled = true;
++    return;
++  }
++  const anyChecked =
++      (!chkFavorites.disabled && chkFavorites.checked) ||
++      (!chkHistory.disabled && chkHistory.checked) ||
++      (!chkAutofill.disabled && chkAutofill.checked) ||
++      (!chkPasswords.disabled && chkPasswords.checked);
++  runImportBtn.disabled = !anyChecked;
++}
++
++function renderBrowserList() {
++  browserListEl.textContent = '';
++  if (detectedBrowsers.length === 0) {
++    emptyBrowsersMsg.hidden = false;
++    importTypesBox.hidden = true;
++    selectedBrowserIndex = null;
++    syncRunImportButtonState();
++    return;
++  }
++
++  emptyBrowsersMsg.hidden = true;
++  if (selectedBrowserIndex === null ||
++      !detectedBrowsers.some(b => b.index === selectedBrowserIndex)) {
++    selectedBrowserIndex = detectedBrowsers[0]!.index;
++  }
++
++  for (const browser of detectedBrowsers) {
++    const card = document.createElement('button');
++    card.type = 'button';
++    card.className = 'ox-browser-card';
++    card.classList.toggle('selected', browser.index === selectedBrowserIndex);
++
++    const badge = document.createElement('div');
++    badge.className = 'ox-browser-badge';
++    badge.textContent = monogramForBrowser(browser.name);
++
++    const info = document.createElement('div');
++    info.className = 'ox-browser-info';
++
++    const title = document.createElement('div');
++    title.className = 'ox-browser-name';
++    title.textContent = browser.name;
++
++    const subtitle = document.createElement('div');
++    subtitle.className = 'ox-browser-profile';
++    subtitle.textContent =
++        browser.profileName ? `Profile: ${browser.profileName}` : 'Local profile';
++
++    info.appendChild(title);
++    info.appendChild(subtitle);
++    card.appendChild(badge);
++    card.appendChild(info);
++
++    card.addEventListener('click', () => {
++      selectedBrowserIndex = browser.index;
++      for (const el of browserListEl.querySelectorAll('.ox-browser-card')) {
++        el.classList.remove('selected');
++      }
++      card.classList.add('selected');
++      updateCategoryCheckboxes();
++    });
++
++    browserListEl.appendChild(card);
++  }
++
++  updateCategoryCheckboxes();
++}
++
++function showStep(step: 'theme' | 'import') {
++  currentStep = step;
++  const isTheme = step === 'theme';
++  stepTabTheme.classList.toggle('active', isTheme);
++  stepTabTheme.setAttribute('aria-selected', String(isTheme));
++  stepTabImport.classList.toggle('active', !isTheme);
++  stepTabImport.setAttribute('aria-selected', String(!isTheme));
++
++  stepPaneTheme.hidden = !isTheme;
++  stepPaneImport.hidden = isTheme;
++
++  backToThemeBtn.hidden = isTheme;
++  nextToImportBtn.hidden = !isTheme;
++  runImportBtn.hidden = isTheme;
++
++  if (onboardingCompleted) {
++    skipOrCloseBtn.textContent = 'Close';
++  } else {
++    skipOrCloseBtn.textContent = isTheme ? 'Skip Setup' : 'Skip & Start Browsing';
++  }
++}
++
++function openStudio(initialStep: 'theme' | 'import' = 'theme') {
++  studioTitle.textContent =
++      onboardingCompleted ? 'Customize Oxygen' : 'Welcome to Oxygen';
++  setStatusBanner('hidden');
++  showStep(initialStep);
++  studioOverlay.hidden = false;
++}
++
++function completeAndCloseStudio() {
++  if (!onboardingCompleted) {
++    onboardingCompleted = true;
++    handler.completeOnboarding();
++  }
++  studioOverlay.hidden = true;
++}
++
++// Wire theme selection cards.
++for (const card of document.querySelectorAll<HTMLButtonElement>(
++         '.ox-theme-card')) {
++  card.addEventListener('click', () => {
++    const themeId = card.dataset['themeId'] || 'system';
++    updateSelectedThemeUI(themeId);
++    handler.setOxygenTheme(themeId);
++  });
++}
++
++for (const checkbox of [chkFavorites, chkHistory, chkAutofill, chkPasswords]) {
++  checkbox.addEventListener('change', syncRunImportButtonState);
++}
++
++stepTabTheme.addEventListener('click', () => showStep('theme'));
++stepTabImport.addEventListener('click', () => showStep('import'));
++nextToImportBtn.addEventListener('click', () => showStep('import'));
++backToThemeBtn.addEventListener('click', () => showStep('theme'));
++openStudioBtn.addEventListener('click', () => {
++  void refreshOnboardingState(/*autoOpenIfIncomplete=*/false).then(() => {
++    openStudio(currentStep);
++  });
++});
++
++skipOrCloseBtn.addEventListener('click', () => {
++  completeAndCloseStudio();
++});
++
++studioOverlay.addEventListener('click', (e: MouseEvent) => {
++  if (e.target === studioOverlay && onboardingCompleted && !importBusy) {
++    completeAndCloseStudio();
++  }
++});
++
++document.addEventListener('keydown', (e: KeyboardEvent) => {
++  if (e.key === 'Escape' && !studioOverlay.hidden && !importBusy) {
++    completeAndCloseStudio();
++  }
++});
++
++runImportBtn.addEventListener('click', async () => {
++  if (selectedBrowserIndex === null || importBusy) {
++    return;
++  }
++  importBusy = true;
++  syncRunImportButtonState();
++  importHtmlBtn.disabled = true;
++  setStatusBanner('info', 'Importing your browser data locally...');
++
++  const {success, summary} = await handler.importBrowserData(
++      selectedBrowserIndex,
++      !chkHistory.disabled && chkHistory.checked,
++      !chkFavorites.disabled && chkFavorites.checked,
++      !chkPasswords.disabled && chkPasswords.checked,
++      !chkAutofill.disabled && chkAutofill.checked);
++
++  importBusy = false;
++  importHtmlBtn.disabled = false;
++  syncRunImportButtonState();
++
++  if (success) {
++    setStatusBanner('success', `\u2713 ${summary}`);
++    skipOrCloseBtn.textContent = 'Done';
++    if (!onboardingCompleted) {
++      onboardingCompleted = true;
++      handler.completeOnboarding();
++      window.setTimeout(() => {
++        if (!importBusy) {
++          studioOverlay.hidden = true;
++        }
++      }, 1100);
++    }
++  } else if (summary) {
++    setStatusBanner('info', summary);
++  } else {
++    setStatusBanner('hidden');
++  }
++});
++
++importHtmlBtn.addEventListener('click', async () => {
++  if (importBusy) {
++    return;
++  }
++  importBusy = true;
++  syncRunImportButtonState();
++  importHtmlBtn.disabled = true;
++  setStatusBanner('info', 'Choose an exported bookmarks HTML file...');
++
++  const {success, summary} = await handler.importBookmarksFile();
++
++  importBusy = false;
++  importHtmlBtn.disabled = false;
++  syncRunImportButtonState();
++
++  if (success) {
++    setStatusBanner('success', `\u2713 ${summary}`);
++    skipOrCloseBtn.textContent = 'Done';
++    if (!onboardingCompleted) {
++      onboardingCompleted = true;
++      handler.completeOnboarding();
++    }
++  } else if (summary) {
++    setStatusBanner('info', summary);
++  } else {
++    setStatusBanner('hidden');
++  }
++});
++
++async function refreshOnboardingState(autoOpenIfIncomplete: boolean) {
++  const {state}: {state: OnboardingState} = await handler.getOnboardingState();
++  onboardingCompleted = state.completed;
++  updateSelectedThemeUI(state.currentThemeId || currentThemeId);
++  detectedBrowsers = state.browsers.filter(b => !b.isBookmarksFile);
++  renderBrowserList();
++
++  if (autoOpenIfIncomplete && !onboardingCompleted) {
++    openStudio('theme');
++  }
++}
++
++void refreshOnboardingState(/*autoOpenIfIncomplete=*/true);
+--- a/chrome/browser/ui/webui/new_tab_page_third_party/BUILD.gn
++++ b/chrome/browser/ui/webui/new_tab_page_third_party/BUILD.gn
+@@ -29,6 +29,13 @@
+     "//content/public/browser",
+     "//ui/webui",
+   ]
++  if (!is_android) {
++    public_deps += [
++      "//chrome/browser/importer",
++      "//components/user_data_importer/common",
++      "//ui/shell_dialogs",
++    ]
++  }
+ }
+ 
+ # Full implementation target.
+@@ -68,8 +75,15 @@
+   # through the ColorProvider, exactly like the first-party WebUI NTP.
+   if (!is_android) {
+     deps += [
++      "//chrome/browser:browser_process",
++      "//chrome/browser/importer",
++      "//chrome/browser/ui:browser_window_header",
++      "//chrome/browser/ui/browser_window",
++      "//chrome/browser/ui/select_file_policy",
+       "//chrome/browser/ui/webui/ntp:ntp_resource_cache",
+       "//chrome/browser/ui/webui/util",
++      "//components/user_data_importer/common",
++      "//ui/shell_dialogs",
+     ]
    }
+ }
+--- a/chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party.mojom
++++ b/chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party.mojom
+@@ -27,6 +27,25 @@
+   most_visited.mojom.MostVisitedTheme most_visited;
+ };
+ 
++// An installed browser profile or bookmarks file entry detected for import.
++struct ImportableBrowser {
++  int32 index;
++  string name;
++  string profile_name;
++  bool supports_history;
++  bool supports_favorites;
++  bool supports_passwords;
++  bool supports_autofill;
++  bool is_bookmarks_file;
++};
++
++// Persistent state for Oxygen's first-run onboarding and customization studio.
++struct OnboardingState {
++  bool completed;
++  string current_theme_id;
++  array<ImportableBrowser> browsers;
++};
++
+ // Used by the WebUI page to bootstrap bidirectional communication.
+ interface PageHandlerFactory {
+   // The WebUI page's |BrowserProxy| singleton calls this method when the page
+@@ -39,6 +58,27 @@
+ interface PageHandler {
+   // Called to update the theme.
+   UpdateTheme();
++
++  // Loads Oxygen's onboarding completion flag, active theme ID, and detected
++  // installed browsers available for data import.
++  GetOnboardingState() => (OnboardingState state);
++
++  // Switches Oxygen's live browser color theme (e.g. "obsidian_dark",
++  // "ceramic_light", "system") and persists the selection.
++  SetOxygenTheme(string theme_id);
++
++  // Imports the selected data categories from a detected browser profile.
++  ImportBrowserData(int32 browser_index,
++                    bool history,
++                    bool favorites,
++                    bool passwords,
++                    bool autofill) => (bool success, string summary);
++
++  // Opens a file picker to import bookmarks from an exported HTML file.
++  ImportBookmarksFile() => (bool success, string summary);
++
++  // Marks Oxygen's first-run onboarding flow as completed.
++  CompleteOnboarding();
+ };
+ 
+ // WebUI-side handler for requests from the browser.
+--- a/chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party_handler.h
++++ b/chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party_handler.h
+@@ -5,7 +5,14 @@
+ #ifndef CHROME_BROWSER_UI_WEBUI_NEW_TAB_PAGE_THIRD_PARTY_NEW_TAB_PAGE_THIRD_PARTY_HANDLER_H_
+ #define CHROME_BROWSER_UI_WEBUI_NEW_TAB_PAGE_THIRD_PARTY_NEW_TAB_PAGE_THIRD_PARTY_HANDLER_H_
+ 
++#include <stdint.h>
++
++#include <memory>
++#include <string>
++
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/themes/theme_service_observer.h"
+ #include "chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party.mojom.h"
+@@ -20,6 +27,13 @@
+ #if BUILDFLAG(IS_ANDROID)
+ #include "base/scoped_observation.h"
+ #include "content/public/browser/web_contents_observer.h"
++#else
++#include "chrome/browser/importer/importer_progress_observer.h"
++#include "components/user_data_importer/common/importer_data_types.h"
++#include "ui/shell_dialogs/select_file_dialog.h"
++
++class ExternalProcessImporterHost;
++class ImporterList;
+ #endif
+ 
+ class Profile;
+@@ -33,6 +47,9 @@
+       public ThemeServiceObserver,
+ #if BUILDFLAG(IS_ANDROID)
+       public content::WebContentsObserver,
++#else
++      public importer::ImporterProgressObserver,
++      public ui::SelectFileDialog::Listener,
+ #endif
+       public ui::NativeThemeObserver {
+  public:
+@@ -51,8 +68,23 @@
+ 
+   // new_tab_page_third_party::mojom::PageHandler:
+   void UpdateTheme() override;
++  void GetOnboardingState(GetOnboardingStateCallback callback) override;
++  void SetOxygenTheme(const std::string& theme_id) override;
++  void ImportBrowserData(int32_t browser_index,
++                         bool history,
++                         bool favorites,
++                         bool passwords,
++                         bool autofill,
++                         ImportBrowserDataCallback callback) override;
++  void ImportBookmarksFile(ImportBookmarksFileCallback callback) override;
++  void CompleteOnboarding() override;
+ 
+  private:
++  struct OnboardingConfig {
++    bool completed = false;
++    std::string theme_id;
++  };
++
+   // ThemeServiceObserver:
+   void OnThemeChanged() override;
+ 
+@@ -65,6 +97,24 @@
+   // recreated during a theme switch. By observing the ColorProvider, we can
+   // ensure the theme is updated when the Activity is recreated.
+   void OnColorProviderChanged() override;
++#else
++  void OnOnboardingConfigRead(GetOnboardingStateCallback callback,
++                              OnboardingConfig config);
++  void OnProfilesDetected(GetOnboardingStateCallback callback);
++  void StartImport(const user_data_importer::SourceProfile& source_profile,
++                   uint16_t imported_items,
++                   std::string summary);
++  void FinishPendingImports(bool success, const std::string& summary);
++
++  // importer::ImporterProgressObserver:
++  void ImportStarted() override;
++  void ImportItemStarted(user_data_importer::ImportItem item) override;
++  void ImportItemEnded(user_data_importer::ImportItem item) override;
++  void ImportEnded() override;
++
++  // ui::SelectFileDialog::Listener:
++  void FileSelected(const ui::SelectedFileInfo& file, int index) override;
++  void FileSelectionCanceled() override;
+ #endif
+   void NotifyAboutTheme();
+ 
+@@ -79,6 +129,18 @@
+   // first-party NewTabPageHandler does.
+   base::ScopedObservation<ui::NativeTheme, ui::NativeThemeObserver>
+       native_theme_observation_{this};
++#else
++  scoped_refptr<base::SequencedTaskRunner> file_task_runner_;
++  bool onboarding_completed_ = false;
++  std::string current_theme_id_;
++  std::unique_ptr<ImporterList> importer_list_;
++  bool importer_list_loaded_ = false;
++  raw_ptr<ExternalProcessImporterHost> importer_host_ = nullptr;
++  bool import_did_succeed_ = false;
++  std::string active_import_summary_;
++  ImportBrowserDataCallback pending_import_callback_;
++  ImportBookmarksFileCallback pending_file_import_callback_;
++  scoped_refptr<ui::SelectFileDialog> select_file_dialog_;
+ #endif
+ 
+   // These are located at the end of the list of member variables to ensure the
+--- a/chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party_handler.cc
++++ b/chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party_handler.cc
+@@ -4,7 +4,21 @@
+ 
+ #include "chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party_handler.h"
+ 
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
+ #include "base/feature_list.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/functional/bind.h"
++#include "base/json/json_reader.h"
++#include "base/json/json_writer.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/thread_pool.h"
++#include "base/values.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/themes/theme_properties.h"
+@@ -21,9 +35,69 @@
+ #include "ui/native_theme/native_theme.h"
+ 
+ #if !BUILDFLAG(IS_ANDROID)
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/importer/external_process_importer_host.h"
++#include "chrome/browser/importer/importer_list.h"
++#include "chrome/browser/importer/importer_uma.h"
++#include "chrome/browser/importer/profile_writer.h"
++#include "chrome/browser/ui/browser_window.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
++#include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
+ #include "chrome/browser/ui/webui/ntp/ntp_resource_cache.h"
+ #include "chrome/browser/ui/webui/util/webui_util_desktop.h"
+-#endif
++#include "ui/shell_dialogs/selected_file_info.h"
++#endif
++
++#if !BUILDFLAG(IS_ANDROID)
++namespace {
++
++base::FilePath GetOnboardingConfigPath(Profile* profile) {
++  return profile->GetPath().Append(FILE_PATH_LITERAL("oxygen_onboarding.json"));
++}
++
++std::string ThemeIdFromColorScheme(ThemeService::BrowserColorScheme scheme) {
++  switch (scheme) {
++    case ThemeService::BrowserColorScheme::kDark:
++      return "obsidian_dark";
++    case ThemeService::BrowserColorScheme::kLight:
++      return "ceramic_light";
++    case ThemeService::BrowserColorScheme::kSystem:
++      return "system";
++  }
++  return "system";
++}
++
++base::DictValue ReadOnboardingDictOnDisk(const base::FilePath& path) {
++  std::string raw;
++  if (!base::ReadFileToString(path, &raw)) {
++    return base::DictValue();
++  }
++  std::optional<base::Value> parsed =
++      base::JSONReader::Read(raw, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
++  if (!parsed || !parsed->is_dict()) {
++    return base::DictValue();
++  }
++  return std::move(parsed->GetDict());
++}
++
++void UpdateOnboardingFileOnDisk(const base::FilePath& path,
++                                std::optional<bool> set_completed,
++                                std::optional<std::string> set_theme_id) {
++  base::DictValue dict = ReadOnboardingDictOnDisk(path);
++  if (set_completed.has_value()) {
++    dict.Set("completed", *set_completed);
++  }
++  if (set_theme_id.has_value()) {
++    dict.Set("theme_id", *set_theme_id);
++  }
++  if (std::optional<std::string> json = base::WriteJson(dict)) {
++    base::WriteFile(path, *json);
++  }
++}
++
++}  // namespace
++#endif  // !BUILDFLAG(IS_ANDROID)
+ 
+ NewTabPageThirdPartyHandler::NewTabPageThirdPartyHandler(
+     mojo::PendingReceiver<new_tab_page_third_party::mojom::PageHandler>
+@@ -33,6 +107,11 @@
+     content::WebContents* web_contents)
+     : profile_(profile),
+       web_contents_(web_contents),
++#if !BUILDFLAG(IS_ANDROID)
++      file_task_runner_(base::ThreadPool::CreateSequencedTaskRunner(
++          {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
++           base::TaskShutdownBehavior::BLOCK_SHUTDOWN})),
++#endif
+       page_{std::move(pending_page)},
+       receiver_{this, std::move(pending_page_handler)} {
+   // Listen for theme installation.
+@@ -45,10 +124,206 @@
+ 
+ NewTabPageThirdPartyHandler::~NewTabPageThirdPartyHandler() {
+   ThemeServiceFactory::GetForProfile(profile_)->RemoveObserver(this);
++#if !BUILDFLAG(IS_ANDROID)
++  if (importer_host_) {
++    importer_host_->set_observer(nullptr);
++    importer_host_ = nullptr;
++  }
++  if (select_file_dialog_) {
++    select_file_dialog_->ListenerDestroyed();
++    select_file_dialog_.reset();
++  }
++  receiver_.reset();
++  pending_import_callback_.Reset();
++  pending_file_import_callback_.Reset();
++#endif
+ }
+ 
+ void NewTabPageThirdPartyHandler::UpdateTheme() {
+   NotifyAboutTheme();
++}
++
++void NewTabPageThirdPartyHandler::GetOnboardingState(
++    GetOnboardingStateCallback callback) {
++#if BUILDFLAG(IS_ANDROID)
++  auto state = new_tab_page_third_party::mojom::OnboardingState::New();
++  state->completed = true;
++  state->current_theme_id = "system";
++  std::move(callback).Run(std::move(state));
++#else
++  const base::FilePath config_path = GetOnboardingConfigPath(profile_);
++  file_task_runner_->PostTaskAndReplyWithResult(
++      FROM_HERE,
++      base::BindOnce(
++          [](const base::FilePath& path) -> OnboardingConfig {
++            OnboardingConfig cfg;
++            base::DictValue dict = ReadOnboardingDictOnDisk(path);
++            if (std::optional<bool> completed = dict.FindBool("completed")) {
++              cfg.completed = *completed;
++            }
++            if (const std::string* theme_id = dict.FindString("theme_id")) {
++              cfg.theme_id = *theme_id;
++            }
++            return cfg;
++          },
++          config_path),
++      base::BindOnce(&NewTabPageThirdPartyHandler::OnOnboardingConfigRead,
++                     weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
++#endif
++}
++
++void NewTabPageThirdPartyHandler::SetOxygenTheme(const std::string& theme_id) {
++#if !BUILDFLAG(IS_ANDROID)
++  auto* theme_service = ThemeServiceFactory::GetForProfile(profile_);
++  ThemeService::BrowserColorScheme scheme =
++      ThemeService::BrowserColorScheme::kSystem;
++  std::string normalized_id = theme_id;
++  if (theme_id == "obsidian_dark") {
++    scheme = ThemeService::BrowserColorScheme::kDark;
++  } else if (theme_id == "ceramic_light") {
++    scheme = ThemeService::BrowserColorScheme::kLight;
++  } else {
++    scheme = ThemeService::BrowserColorScheme::kSystem;
++    if (normalized_id.empty()) {
++      normalized_id = "system";
++    }
++  }
++
++  current_theme_id_ = normalized_id;
++  theme_service->SetUserColor(std::nullopt);
++  theme_service->SetBrowserColorScheme(scheme);
++
++  file_task_runner_->PostTask(
++      FROM_HERE,
++      base::BindOnce(&UpdateOnboardingFileOnDisk,
++                     GetOnboardingConfigPath(profile_), std::nullopt,
++                     std::optional<std::string>(current_theme_id_)));
++  NotifyAboutTheme();
++#endif
++}
++
++void NewTabPageThirdPartyHandler::ImportBrowserData(
++    int32_t browser_index,
++    bool history,
++    bool favorites,
++    bool passwords,
++    bool autofill,
++    ImportBrowserDataCallback callback) {
++#if BUILDFLAG(IS_ANDROID)
++  std::move(callback).Run(false, "Import is not supported on this platform.");
++#else
++  if (!importer_list_loaded_ || !importer_list_ || browser_index < 0 ||
++      browser_index >= static_cast<int32_t>(importer_list_->count())) {
++    std::move(callback).Run(false, "Selected browser profile was not found.");
++    return;
++  }
++
++  uint16_t selected_items = user_data_importer::NONE;
++  if (history) {
++    selected_items |= user_data_importer::HISTORY;
++  }
++  if (favorites) {
++    selected_items |= user_data_importer::FAVORITES;
++  }
++  if (passwords) {
++    selected_items |= user_data_importer::PASSWORDS;
++  }
++  if (autofill) {
++    selected_items |= user_data_importer::AUTOFILL_FORM_DATA;
++  }
++
++  const user_data_importer::SourceProfile& source_profile =
++      importer_list_->GetSourceProfileAt(static_cast<size_t>(browser_index));
++  const uint16_t imported_items =
++      selected_items & source_profile.services_supported;
++  if (!imported_items) {
++    std::move(callback).Run(false,
++                            "Select at least one supported data category.");
++    return;
++  }
++
++  std::vector<std::string> labels;
++  if (imported_items & user_data_importer::FAVORITES) {
++    labels.push_back("bookmarks");
++  }
++  if (imported_items & user_data_importer::HISTORY) {
++    labels.push_back("history");
++  }
++  if (imported_items & user_data_importer::AUTOFILL_FORM_DATA) {
++    labels.push_back("autofill");
++  }
++  if (imported_items & user_data_importer::PASSWORDS) {
++    labels.push_back("passwords");
++  }
++
++  std::string source_label = base::UTF16ToUTF8(source_profile.importer_name);
++  if (!source_profile.profile.empty()) {
++    source_label += " (" + base::UTF16ToUTF8(source_profile.profile) + ")";
++  }
++  std::string summary =
++      "Imported " + base::JoinString(labels, ", ") + " from " + source_label;
++
++  if (pending_import_callback_) {
++    std::move(pending_import_callback_)
++        .Run(false, "Superseded by a new import request.");
++  }
++  pending_import_callback_ = std::move(callback);
++  StartImport(source_profile, imported_items, std::move(summary));
++#endif
++}
++
++void NewTabPageThirdPartyHandler::ImportBookmarksFile(
++    ImportBookmarksFileCallback callback) {
++#if BUILDFLAG(IS_ANDROID)
++  std::move(callback).Run(false, "Import is not supported on this platform.");
++#else
++  if (select_file_dialog_) {
++    std::move(callback).Run(false, "File picker is already open.");
++    return;
++  }
++
++  if (pending_file_import_callback_) {
++    std::move(pending_file_import_callback_)
++        .Run(false, "Superseded by a new file selection.");
++  }
++  pending_file_import_callback_ = std::move(callback);
++
++  select_file_dialog_ = ui::SelectFileDialog::Create(
++      this, std::make_unique<ChromeSelectFilePolicy>(web_contents_));
++
++  ui::SelectFileDialog::FileTypeInfo file_type_info;
++  file_type_info.extensions.resize(1);
++  file_type_info.extensions[0].push_back(FILE_PATH_LITERAL("html"));
++  file_type_info.extensions[0].push_back(FILE_PATH_LITERAL("htm"));
++
++  BrowserWindowInterface* browser =
++      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents_);
++  gfx::NativeWindow owning_window =
++      (browser && browser->GetWindow())
++          ? browser->GetWindow()->GetNativeWindow()
++          : web_contents_->GetTopLevelNativeWindow();
++
++  select_file_dialog_->SelectFile(
++      ui::SelectFileDialog::SELECT_OPEN_FILE, std::u16string(),
++      base::FilePath(), &file_type_info, 0, base::FilePath::StringType(),
++      owning_window, nullptr);
++#endif
++}
++
++void NewTabPageThirdPartyHandler::CompleteOnboarding() {
++#if !BUILDFLAG(IS_ANDROID)
++  onboarding_completed_ = true;
++  if (current_theme_id_.empty()) {
++    current_theme_id_ = ThemeIdFromColorScheme(
++        ThemeServiceFactory::GetForProfile(profile_)->GetBrowserColorScheme());
++  }
++  file_task_runner_->PostTask(
++      FROM_HERE,
++      base::BindOnce(&UpdateOnboardingFileOnDisk,
++                     GetOnboardingConfigPath(profile_),
++                     std::optional<bool>(true),
++                     std::optional<std::string>(current_theme_id_)));
++#endif
+ }
+ 
+ void NewTabPageThirdPartyHandler::OnThemeChanged() {
+@@ -63,6 +338,129 @@
+ #if BUILDFLAG(IS_ANDROID)
+ void NewTabPageThirdPartyHandler::OnColorProviderChanged() {
+   NotifyAboutTheme();
++}
++#else
++void NewTabPageThirdPartyHandler::OnOnboardingConfigRead(
++    GetOnboardingStateCallback callback,
++    OnboardingConfig config) {
++  onboarding_completed_ = config.completed;
++  current_theme_id_ = config.theme_id;
++  if (current_theme_id_.empty()) {
++    current_theme_id_ = ThemeIdFromColorScheme(
++        ThemeServiceFactory::GetForProfile(profile_)->GetBrowserColorScheme());
++  }
++
++  importer_list_loaded_ = false;
++  importer_list_ = std::make_unique<ImporterList>();
++  importer_list_->DetectSourceProfiles(
++      g_browser_process->GetApplicationLocale(),
++      /*include_interactive_profiles=*/true,
++      base::BindOnce(&NewTabPageThirdPartyHandler::OnProfilesDetected,
++                     weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
++}
++
++void NewTabPageThirdPartyHandler::OnProfilesDetected(
++    GetOnboardingStateCallback callback) {
++  importer_list_loaded_ = true;
++
++  auto state = new_tab_page_third_party::mojom::OnboardingState::New();
++  state->completed = onboarding_completed_;
++  state->current_theme_id = current_theme_id_;
++
++  for (size_t i = 0; i < importer_list_->count(); ++i) {
++    const user_data_importer::SourceProfile& sp =
++        importer_list_->GetSourceProfileAt(i);
++    const uint16_t services = sp.services_supported;
++
++    auto entry = new_tab_page_third_party::mojom::ImportableBrowser::New();
++    entry->index = static_cast<int32_t>(i);
++    entry->name = base::UTF16ToUTF8(sp.importer_name);
++    entry->profile_name = base::UTF16ToUTF8(sp.profile);
++    entry->supports_history = (services & user_data_importer::HISTORY) != 0;
++    entry->supports_favorites = (services & user_data_importer::FAVORITES) != 0;
++    entry->supports_passwords = (services & user_data_importer::PASSWORDS) != 0;
++    entry->supports_autofill =
++        (services & user_data_importer::AUTOFILL_FORM_DATA) != 0;
++    entry->is_bookmarks_file =
++        (sp.importer_type == user_data_importer::TYPE_BOOKMARKS_FILE);
++    state->browsers.push_back(std::move(entry));
++  }
++
++  std::move(callback).Run(std::move(state));
++}
++
++void NewTabPageThirdPartyHandler::StartImport(
++    const user_data_importer::SourceProfile& source_profile,
++    uint16_t imported_items,
++    std::string summary) {
++  if (importer_host_) {
++    importer_host_->set_observer(nullptr);
++    importer_host_ = nullptr;
++  }
++
++  import_did_succeed_ = false;
++  active_import_summary_ = std::move(summary);
++
++  importer_host_ = new ExternalProcessImporterHost();
++  importer_host_->set_observer(this);
++  importer_host_->StartImportSettings(source_profile, profile_, imported_items,
++                                      new ProfileWriter(profile_));
++
++  importer::LogImporterUseToMetrics("OxygenOnboardingHandler",
++                                    source_profile.importer_type);
++}
++
++void NewTabPageThirdPartyHandler::FinishPendingImports(
++    bool success,
++    const std::string& summary) {
++  if (pending_import_callback_) {
++    std::move(pending_import_callback_).Run(success, summary);
++  }
++  if (pending_file_import_callback_) {
++    std::move(pending_file_import_callback_).Run(success, summary);
++  }
++}
++
++void NewTabPageThirdPartyHandler::ImportStarted() {}
++
++void NewTabPageThirdPartyHandler::ImportItemStarted(
++    user_data_importer::ImportItem item) {}
++
++void NewTabPageThirdPartyHandler::ImportItemEnded(
++    user_data_importer::ImportItem item) {
++  import_did_succeed_ = true;
++}
++
++void NewTabPageThirdPartyHandler::ImportEnded() {
++  if (importer_host_) {
++    importer_host_->set_observer(nullptr);
++    importer_host_ = nullptr;
++  }
++  FinishPendingImports(
++      import_did_succeed_,
++      import_did_succeed_
++          ? active_import_summary_
++          : "Import finished without transferable items.");
++}
++
++void NewTabPageThirdPartyHandler::FileSelected(const ui::SelectedFileInfo& file,
++                                               int /*index*/) {
++  select_file_dialog_.reset();
++
++  user_data_importer::SourceProfile source_profile;
++  source_profile.importer_type = user_data_importer::TYPE_BOOKMARKS_FILE;
++  source_profile.source_path = file.path();
++
++  std::string filename = file.path().BaseName().AsUTF8Unsafe();
++  StartImport(source_profile, user_data_importer::FAVORITES,
++              "Imported bookmarks from " + filename);
++}
++
++void NewTabPageThirdPartyHandler::FileSelectionCanceled() {
++  select_file_dialog_.reset();
++  if (pending_file_import_callback_) {
++    std::move(pending_file_import_callback_).Run(false, "");
++  }
+ }
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+@@ -76,6 +474,7 @@
+       color_utils::IsDark(most_visited->background_color);
+   theme->text_color = color_provider.GetColor(kColorNewTabPageText);
+   most_visited->is_dark = !color_utils::IsDark(theme->text_color);
++  theme->is_dark = most_visited->is_dark;
+ #if BUILDFLAG(IS_ANDROID)
+   theme->color_background = color_utils::SkColorToRgbaString(
+       color_provider.GetColor(kColorNewTabPageBackground));
