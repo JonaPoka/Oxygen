@@ -55,6 +55,7 @@ BRANDING = [
     "chrome/tools/build/win/FILES.cfg",
     # chrome:// pages are shown, and can be typed, as oxygen://.
     "chrome/browser/chrome_content_browser_client.cc",
+    "chrome/common/chrome_content_client.cc",
     "chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.cc",
     "components/omnibox/browser/location_bar_model_impl.cc",
     # UI strings: Chrome and Chromium are called Oxygen.

@@ -2138,7 +2138,7 @@
    </body>
 --- a/chrome/browser/resources/new_tab_page_third_party/new_tab_page_third_party.ts
 +++ b/chrome/browser/resources/new_tab_page_third_party/new_tab_page_third_party.ts
-@@ -2,31 +2,508 @@
+@@ -2,31 +2,518 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
  
@@ -2299,6 +2299,9 @@
 +let currentThemeId = '';
 +let engines: SearchEngine[] = [];
 +let selectedEngineId = 0;
++// Set once the user continues past the search step. The engine is applied
++// when onboarding closes: changing it reloads this page.
++let engineConfirmed = false;
 +// Null while the browser is still looking for other browsers.
 +let browsers: ImportableBrowser[]|null = null;
 +let selectedBrowser: ImportableBrowser|null = null;
@@ -2381,7 +2384,6 @@
 +function selectEngine(id: number) {
 +  selectedEngineId = id;
 +  markSelectedEngine();
-+  handler.setSearchEngine(id);
 +}
 +
 +function renderEngines() {
@@ -2549,16 +2551,26 @@
 +  }
 +}
 +
++// Applying the search engine reloads the new tab page, so it happens after
++// the closing animation, once onboarding has been marked complete.
++function applySearchEngine() {
++  if (engineConfirmed && selectedEngineId) {
++    handler.setSearchEngine(selectedEngineId);
++  }
++}
++
 +function closeOnboarding() {
 +  handler.completeOnboarding();
 +  if (reducedMotion.matches) {
 +    onboarding.hidden = true;
++    applySearchEngine();
 +    return;
 +  }
 +  onboarding.classList.add('closing');
 +  setTimeout(() => {
 +    onboarding.hidden = true;
 +    onboarding.classList.remove('closing');
++    applySearchEngine();
 +  }, 260);
 +}
 +
@@ -2626,10 +2638,8 @@
 +  if (currentStep === 'theme') {
 +    void showStep('search');
 +  } else if (currentStep === 'search') {
-+    // Applies the preselected engine if the user didn't click one.
-+    if (selectedEngineId) {
-+      handler.setSearchEngine(selectedEngineId);
-+    }
++    // The preselected engine counts as chosen too.
++    engineConfirmed = selectedEngineId !== 0;
 +    void showStep('import');
 +  } else if (currentStep === 'import') {
 +    void importSelectedBrowser();
