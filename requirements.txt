@@ -1,0 +1,5 @@
+# Python packages for Oxygen's build scripts (Python 3.11+).
+httplib2==0.22.0
+clang==21.1.7
+# Only needed to regenerate the icon set with scripts/build_icons.py.
+Pillow

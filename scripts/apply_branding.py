@@ -64,8 +64,8 @@ def apply_branding_overlay(source_tree: Path) -> None:
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(item, dst)
 
-    # 4. 100% and 200% DPI theme assets, plus the ring used by the Oxygen
-    #    toolbar button and menu (theme_resources.grd, from the UI patch)
+    # 4. 100% and 200% DPI theme assets, plus the ring of the Oxygen toolbar
+    #    button (theme_resources.grd, from the privacy-menu patch)
     for scale_dir in ("default_100_percent", "default_200_percent"):
         s_src = ICONS_DIR / scale_dir
         s_dst = theme_root / scale_dir / "chromium"
@@ -92,10 +92,13 @@ def apply_branding_overlay(source_tree: Path) -> None:
                 if item.is_file():
                     shutil.copy2(item, c_dst / item.name)
 
-    # 6. New Tab Page logo (listed in the NTP's BUILD.gn by the UI patch)
-    ntp_dir = source_tree / "chrome" / "browser" / "resources" / "new_tab_page_third_party"
-    if ntp_dir.exists():
-        shutil.copy2(RING_DIR / "oxygen_ring_256.png", ntp_dir / "oxygen_logo.png")
+    # 6. Ring logo of the New Tab Page and the Oxygen menu (listed in their
+    #    BUILD.gn files by the UI and privacy-menu patches)
+    resources_dir = source_tree / "chrome" / "browser" / "resources"
+    for webui in ("new_tab_page_third_party", "oxygen_menu"):
+        if (resources_dir / webui).exists():
+            shutil.copy2(RING_DIR / "oxygen_ring_256.png",
+                         resources_dir / webui / "oxygen_logo.png")
 
     print(f"[oxygen-branding] Overlaid Pure Ring icons and BRANDING onto {theme_root}")
 

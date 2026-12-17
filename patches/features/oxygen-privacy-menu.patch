@@ -211,40 +211,38 @@
  #if !BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_DESKTOP_ANDROID)  // nocheck
 --- a/chrome/app/theme/theme_resources.grd
 +++ b/chrome/app/theme/theme_resources.grd
-@@ -149,6 +149,8 @@
+@@ -149,6 +149,7 @@
        <structure type="chrome_scaled_image" name="IDR_PLUGINS_FAVICON" file="common/favicon_plugins.png" />
        <structure type="chrome_scaled_image" name="IDR_PRERENDER" file="common/prerender_succeed_icon.png" />
        <structure type="chrome_scaled_image" name="IDR_PRODUCT_LOGO_32" file="${branding_path_component}/product_logo_32.png" />
-+      <structure type="chrome_scaled_image" name="IDR_OXYGEN_MENU_RING" file="oxygen/oxygen_menu_ring.png" />
 +      <structure type="chrome_scaled_image" name="IDR_OXYGEN_TOOLBAR_RING" file="oxygen/oxygen_toolbar_ring.png" />
        <if expr="not is_android">
            <structure type="chrome_scaled_image" name="IDR_PRICE_TRACKING_ON_IOS_ICON" file="common/price_tracking_on_ios.png" />
        </if>
 --- a/chrome/browser/ui/views/toolbar/BUILD.gn
 +++ b/chrome/browser/ui/views/toolbar/BUILD.gn
-@@ -21,6 +21,8 @@
+@@ -21,6 +21,7 @@
      "download_button.h",
      "home_button.h",
      "overflow_button.h",
 +    "oxygen_button.h",
-+    "oxygen_menu_view.h",
      "overflow_menu.h",
      "pinned_action_toolbar_button.h",
      "pinned_action_toolbar_button_menu_model.h",
-@@ -68,6 +70,7 @@
+@@ -68,6 +69,8 @@
      "//build:buildflag_header_h",
      "//chrome/browser:command_updater_impl",
      "//chrome/browser/bookmarks",
-+    "//chrome/browser/oxygen/privacy",
++    "//chrome/browser/ui/views/bubble",
++    "//chrome/browser/ui/webui/oxygen_menu",
      "//chrome/browser/glic",
      "//chrome/browser/glic/browser_ui",
      "//chrome/browser/lifetime",
-@@ -182,6 +185,8 @@
+@@ -182,6 +185,7 @@
      "home_button.cc",
      "overflow_button.cc",
      "overflow_menu.cc",
 +    "oxygen_button.cc",
-+    "oxygen_menu_view.cc",
      "pinned_action_toolbar_button.cc",
      "pinned_action_toolbar_button_menu_model.cc",
      "pinned_toolbar_actions_container.cc",
@@ -294,15 +292,16 @@
 +#ifndef CHROME_BROWSER_UI_VIEWS_TOOLBAR_OXYGEN_BUTTON_H_
 +#define CHROME_BROWSER_UI_VIEWS_TOOLBAR_OXYGEN_BUTTON_H_
 +
-+#include "base/memory/raw_ptr.h"
++#include <memory>
++
 +#include "chrome/browser/ui/views/toolbar/toolbar_button.h"
 +#include "ui/base/metadata/metadata_header_macros.h"
-+#include "ui/views/view_tracker.h"
 +
 +class BrowserWindowInterface;
++class WebUIBubbleManager;
 +
-+// The Oxygen ring next to the address bar. It opens the Oxygen menu, which
-+// holds the browser's privacy protections.
++// The Oxygen ring next to the address bar. It opens the Oxygen menu
++// (chrome://oxygen-menu.top-chrome), which holds the privacy protections.
 +class OxygenButton : public ToolbarButton {
 +  METADATA_HEADER(OxygenButton, ToolbarButton)
 +
@@ -318,37 +317,38 @@
 + private:
 +  void ToggleMenu();
 +
-+  const raw_ptr<BrowserWindowInterface> browser_;
-+  views::ViewTracker menu_tracker_;
++  std::unique_ptr<WebUIBubbleManager> menu_;
 +};
 +
 +#endif  // CHROME_BROWSER_UI_VIEWS_TOOLBAR_OXYGEN_BUTTON_H_
 --- /dev/null
 +++ b/chrome/browser/ui/views/toolbar/oxygen_button.cc
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,47 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "chrome/browser/ui/views/toolbar/oxygen_button.h"
 +
-+#include <memory>
-+#include <utility>
-+
 +#include "base/functional/bind.h"
-+#include "chrome/browser/ui/views/toolbar/oxygen_menu_view.h"
++#include "chrome/browser/ui/views/bubble/webui_bubble_manager.h"
++#include "chrome/browser/ui/webui/oxygen_menu/oxygen_menu_ui.h"
++#include "chrome/grit/generated_resources.h"
 +#include "chrome/grit/theme_resources.h"
 +#include "ui/base/metadata/metadata_impl_macros.h"
-+#include "ui/base/models/dialog_model.h"
 +#include "ui/base/models/image_model.h"
 +#include "ui/views/accessibility/view_accessibility.h"
-+#include "ui/views/bubble/bubble_dialog_model_host.h"
-+#include "ui/views/widget/widget.h"
++#include "url/gurl.h"
 +
 +OxygenButton::OxygenButton(BrowserWindowInterface* browser)
 +    : ToolbarButton(base::BindRepeating(&OxygenButton::ToggleMenu,
 +                                        base::Unretained(this))),
-+      browser_(browser) {
++      // Reloaded on every open, so the menu shows the current tab's site.
++      menu_(WebUIBubbleManager::Create<OxygenMenuUI>(
++          browser,
++          GURL(kChromeUIOxygenMenuURL),
++          IDS_SETTINGS_PRIVACY,
++          /*force_load_on_create=*/true)) {
 +  SetTooltipText(u"Oxygen");
 +  GetViewAccessibility().SetName(u"Oxygen menu");
 +}
@@ -362,284 +362,930 @@
 +}
 +
 +void OxygenButton::ToggleMenu() {
-+  if (views::View* menu = menu_tracker_.view()) {
-+    // Pressing the button while the menu is open closes it. If the press is
-+    // what deactivated the menu, it is already closing; don't reopen it.
-+    if (!menu->GetWidget()->IsClosed()) {
-+      menu->GetWidget()->Close();
-+    }
++  if (menu_->GetBubbleWidget()) {
++    menu_->CloseBubble();
 +    return;
 +  }
-+
-+  auto contents = std::make_unique<OxygenMenuView>(browser_);
-+  menu_tracker_.SetView(contents.get());
-+  auto model =
-+      ui::DialogModel::Builder()
-+          .SetInternalName("OxygenMenu")
-+          .SetAccessibleTitle(u"Oxygen")
-+          // The menu has its own header; a close button would add an empty
-+          // title row. It closes on Escape or a click outside.
-+          .OverrideShowCloseButton(false)
-+          .AddCustomField(
-+              std::make_unique<views::BubbleDialogModelHost::CustomView>(
-+                  std::move(contents),
-+                  views::BubbleDialogModelHost::FieldType::kControl))
-+          .Build();
-+  auto bubble = std::make_unique<views::BubbleDialogModelHost>(
-+      std::move(model), this, views::BubbleBorder::TOP_RIGHT);
-+  views::BubbleDialogDelegate::CreateBubbleDeprecated(
-+      std::move(bubble), views::Widget::InitParams::NATIVE_WIDGET_OWNS_WIDGET)
-+      ->Show();
++  menu_->ShowBubble(this, views::BubbleBorder::TOP_RIGHT);
 +}
 +
 +BEGIN_METADATA(OxygenButton)
 +END_METADATA
 --- /dev/null
-+++ b/chrome/browser/ui/views/toolbar/oxygen_menu_view.h
-@@ -0,0 +1,62 @@
++++ b/chrome/browser/ui/webui/oxygen_menu/BUILD.gn
+@@ -0,0 +1,38 @@
++# Copyright 2026 The Oxygen Browser Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++import("//mojo/public/tools/bindings/mojom.gni")
++
++mojom("mojo_bindings") {
++  sources = [ "oxygen_menu.mojom" ]
++  webui_module_path = "/"
++}
++
++source_set("oxygen_menu") {
++  sources = [
++    "oxygen_menu_page_handler.cc",
++    "oxygen_menu_page_handler.h",
++    "oxygen_menu_ui.cc",
++    "oxygen_menu_ui.h",
++  ]
++  public_deps = [
++    ":mojo_bindings",
++    "//chrome/browser/ui/webui/top_chrome",
++    "//content/public/browser",
++    "//mojo/public/cpp/bindings",
++  ]
++  deps = [
++    "//base",
++    "//chrome/browser/oxygen/privacy",
++    "//chrome/browser/profiles:profile",
++    "//chrome/browser/resources/oxygen_menu:resources",
++    "//chrome/browser/themes",
++    "//chrome/browser/ui/browser_window",
++    "//chrome/browser/ui/webui:webui_util",
++    "//components/prefs",
++    "//components/tabs:public",
++    "//ui/webui",
++    "//url",
++  ]
++}
+--- /dev/null
++++ b/chrome/browser/ui/webui/oxygen_menu/oxygen_menu.mojom
+@@ -0,0 +1,42 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
-+#ifndef CHROME_BROWSER_UI_VIEWS_TOOLBAR_OXYGEN_MENU_VIEW_H_
-+#define CHROME_BROWSER_UI_VIEWS_TOOLBAR_OXYGEN_MENU_VIEW_H_
++module oxygen_menu.mojom;
++
++// One protection switch in the Oxygen menu.
++struct Protection {
++  // Position in oxygen::privacy::kAllProtections.
++  int32 id;
++  string label;
++  bool enabled;
++};
++
++struct MenuState {
++  // Registrable domain of the active tab; empty when it isn't a website.
++  string site;
++  bool site_enabled;
++  bool dark;
++  array<Protection> protections;
++};
++
++// Used by the WebUI page to bootstrap bidirectional communication.
++interface PageHandlerFactory {
++  CreatePageHandler(pending_remote<Page> page,
++                    pending_receiver<PageHandler> handler);
++};
++
++// Browser-side handler for requests from the menu.
++interface PageHandler {
++  GetState() => (MenuState state);
++  SetSiteProtectionsEnabled(bool enabled);
++  SetProtectionEnabled(int32 id, bool enabled);
++  // Shows the bubble once the page has rendered its first state.
++  ShowUI();
++};
++
++// Page-side handler for updates from the browser.
++interface Page {
++  // Called when a setting changes, for example from another window.
++  SetState(MenuState state);
++};
+--- /dev/null
++++ b/chrome/browser/ui/webui/oxygen_menu/oxygen_menu_ui.h
+@@ -0,0 +1,60 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_WEBUI_OXYGEN_MENU_OXYGEN_MENU_UI_H_
++#define CHROME_BROWSER_UI_WEBUI_OXYGEN_MENU_OXYGEN_MENU_UI_H_
++
++#include <memory>
++#include <string_view>
++
++#include "chrome/browser/ui/webui/oxygen_menu/oxygen_menu.mojom.h"
++#include "chrome/browser/ui/webui/top_chrome/top_chrome_web_ui_controller.h"
++#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_config.h"
++#include "mojo/public/cpp/bindings/pending_receiver.h"
++#include "mojo/public/cpp/bindings/pending_remote.h"
++#include "mojo/public/cpp/bindings/receiver.h"
++
++inline constexpr char kChromeUIOxygenMenuHost[] = "oxygen-menu.top-chrome";
++inline constexpr char kChromeUIOxygenMenuURL[] =
++    "chrome://oxygen-menu.top-chrome/";
++
++class OxygenMenuPageHandler;
++class OxygenMenuUI;
++
++class OxygenMenuUIConfig : public DefaultTopChromeWebUIConfig<OxygenMenuUI> {
++ public:
++  OxygenMenuUIConfig();
++
++  // DefaultTopChromeWebUIConfig:
++  bool ShouldAutoResizeHost() override;
++};
++
++// The Oxygen menu, shown in a bubble from the toolbar's Oxygen button.
++class OxygenMenuUI : public TopChromeWebUIController,
++                     public oxygen_menu::mojom::PageHandlerFactory {
++ public:
++  explicit OxygenMenuUI(content::WebUI* web_ui);
++  OxygenMenuUI(const OxygenMenuUI&) = delete;
++  OxygenMenuUI& operator=(const OxygenMenuUI&) = delete;
++  ~OxygenMenuUI() override;
++
++  void BindInterface(
++      mojo::PendingReceiver<oxygen_menu::mojom::PageHandlerFactory> receiver);
++
++  static constexpr std::string_view GetWebUIName() { return "OxygenMenu"; }
++
++ private:
++  // oxygen_menu::mojom::PageHandlerFactory:
++  void CreatePageHandler(
++      mojo::PendingRemote<oxygen_menu::mojom::Page> page,
++      mojo::PendingReceiver<oxygen_menu::mojom::PageHandler> receiver) override;
++
++  std::unique_ptr<OxygenMenuPageHandler> page_handler_;
++  mojo::Receiver<oxygen_menu::mojom::PageHandlerFactory> page_factory_receiver_{
++      this};
++
++  WEB_UI_CONTROLLER_TYPE_DECL();
++};
++
++#endif  // CHROME_BROWSER_UI_WEBUI_OXYGEN_MENU_OXYGEN_MENU_UI_H_
+--- /dev/null
++++ b/chrome/browser/ui/webui/oxygen_menu/oxygen_menu_ui.cc
+@@ -0,0 +1,50 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/webui/oxygen_menu/oxygen_menu_ui.h"
++
++#include <utility>
++
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/webui/oxygen_menu/oxygen_menu_page_handler.h"
++#include "chrome/grit/oxygen_menu_resources.h"
++#include "chrome/grit/oxygen_menu_resources_map.h"
++#include "content/public/browser/web_ui.h"
++#include "content/public/browser/web_ui_data_source.h"
++#include "content/public/common/url_constants.h"
++#include "ui/webui/webui_util.h"
++
++OxygenMenuUIConfig::OxygenMenuUIConfig()
++    : DefaultTopChromeWebUIConfig(content::kChromeUIScheme,
++                                  kChromeUIOxygenMenuHost) {}
++
++bool OxygenMenuUIConfig::ShouldAutoResizeHost() {
++  // The bubble takes the size of the page.
++  return true;
++}
++
++OxygenMenuUI::OxygenMenuUI(content::WebUI* web_ui)
++    : TopChromeWebUIController(web_ui) {
++  content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
++      Profile::FromWebUI(web_ui), kChromeUIOxygenMenuHost);
++  webui::SetupWebUIDataSource(source, kOxygenMenuResources,
++                              IDR_OXYGEN_MENU_OXYGEN_MENU_HTML);
++}
++
++OxygenMenuUI::~OxygenMenuUI() = default;
++
++WEB_UI_CONTROLLER_TYPE_IMPL(OxygenMenuUI)
++
++void OxygenMenuUI::BindInterface(
++    mojo::PendingReceiver<oxygen_menu::mojom::PageHandlerFactory> receiver) {
++  page_factory_receiver_.reset();
++  page_factory_receiver_.Bind(std::move(receiver));
++}
++
++void OxygenMenuUI::CreatePageHandler(
++    mojo::PendingRemote<oxygen_menu::mojom::Page> page,
++    mojo::PendingReceiver<oxygen_menu::mojom::PageHandler> receiver) {
++  page_handler_ = std::make_unique<OxygenMenuPageHandler>(
++      std::move(receiver), std::move(page), web_ui(), this);
++}
+--- /dev/null
++++ b/chrome/browser/ui/webui/oxygen_menu/oxygen_menu_page_handler.h
+@@ -0,0 +1,56 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_WEBUI_OXYGEN_MENU_OXYGEN_MENU_PAGE_HANDLER_H_
++#define CHROME_BROWSER_UI_WEBUI_OXYGEN_MENU_OXYGEN_MENU_PAGE_HANDLER_H_
++
++#include "base/memory/raw_ptr.h"
++#include "chrome/browser/ui/webui/oxygen_menu/oxygen_menu.mojom.h"
++#include "components/prefs/pref_change_registrar.h"
++#include "mojo/public/cpp/bindings/pending_receiver.h"
++#include "mojo/public/cpp/bindings/pending_remote.h"
++#include "mojo/public/cpp/bindings/receiver.h"
++#include "mojo/public/cpp/bindings/remote.h"
++#include "url/gurl.h"
++
++class PrefService;
++class TopChromeWebUIController;
++
++namespace content {
++class WebUI;
++}  // namespace content
++
++// Reads and writes the oxygen::privacy prefs for the Oxygen menu, for the
++// site in the active tab of the window the menu was opened from.
++class OxygenMenuPageHandler : public oxygen_menu::mojom::PageHandler {
++ public:
++  OxygenMenuPageHandler(
++      mojo::PendingReceiver<oxygen_menu::mojom::PageHandler> receiver,
++      mojo::PendingRemote<oxygen_menu::mojom::Page> page,
++      content::WebUI* web_ui,
++      TopChromeWebUIController* controller);
++  OxygenMenuPageHandler(const OxygenMenuPageHandler&) = delete;
++  OxygenMenuPageHandler& operator=(const OxygenMenuPageHandler&) = delete;
++  ~OxygenMenuPageHandler() override;
++
++  // oxygen_menu::mojom::PageHandler:
++  void GetState(GetStateCallback callback) override;
++  void SetSiteProtectionsEnabled(bool enabled) override;
++  void SetProtectionEnabled(int32_t id, bool enabled) override;
++  void ShowUI() override;
++
++ private:
++  oxygen_menu::mojom::MenuStatePtr BuildState() const;
++  void OnPrefsChanged();
++
++  const raw_ptr<content::WebUI> web_ui_;
++  const raw_ptr<TopChromeWebUIController> controller_;
++  const raw_ptr<PrefService> prefs_;
++  const GURL site_url_;
++  PrefChangeRegistrar pref_change_registrar_;
++  mojo::Receiver<oxygen_menu::mojom::PageHandler> receiver_;
++  mojo::Remote<oxygen_menu::mojom::Page> page_;
++};
++
++#endif  // CHROME_BROWSER_UI_WEBUI_OXYGEN_MENU_OXYGEN_MENU_PAGE_HANDLER_H_
+--- /dev/null
++++ b/chrome/browser/ui/webui/oxygen_menu/oxygen_menu_page_handler.cc
+@@ -0,0 +1,121 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/webui/oxygen_menu/oxygen_menu_page_handler.h"
 +
 +#include <string>
 +#include <utility>
-+#include <vector>
-+
-+#include "base/memory/raw_ptr.h"
-+#include "chrome/browser/oxygen/privacy/oxygen_privacy_prefs.h"
-+#include "components/prefs/pref_change_registrar.h"
-+#include "ui/base/metadata/metadata_header_macros.h"
-+#include "ui/views/controls/button/button.h"
-+#include "ui/views/view.h"
-+#include "url/gurl.h"
-+
-+class BrowserWindowInterface;
-+class PrefService;
-+
-+namespace views {
-+class Label;
-+class ToggleButton;
-+}  // namespace views
-+
-+// Contents of the menu opened by the Oxygen toolbar button: a per-site switch
-+// for the current page and the global protection toggles. Every switch writes
-+// the matching oxygen::privacy pref.
-+class OxygenMenuView : public views::View {
-+  METADATA_HEADER(OxygenMenuView, views::View)
-+
-+ public:
-+  explicit OxygenMenuView(BrowserWindowInterface* browser);
-+  OxygenMenuView(const OxygenMenuView&) = delete;
-+  OxygenMenuView& operator=(const OxygenMenuView&) = delete;
-+  ~OxygenMenuView() override;
-+
-+ private:
-+  struct ProtectionRow {
-+    oxygen::privacy::Protection protection;
-+    raw_ptr<views::Label> label;
-+    raw_ptr<views::ToggleButton> toggle;
-+  };
-+
-+  void AddHeader();
-+  std::pair<views::Label*, views::ToggleButton*> AddToggleRow(
-+      const std::u16string& text,
-+      views::Button::PressedCallback callback);
-+  void OnSiteToggled();
-+  void OnProtectionToggled(oxygen::privacy::Protection protection);
-+  void UpdateFromPrefs();
-+
-+  const raw_ptr<PrefService> prefs_;
-+  const GURL site_url_;
-+  raw_ptr<views::ToggleButton> site_toggle_ = nullptr;
-+  std::vector<ProtectionRow> protection_rows_;
-+  PrefChangeRegistrar pref_change_registrar_;
-+};
-+
-+#endif  // CHROME_BROWSER_UI_VIEWS_TOOLBAR_OXYGEN_MENU_VIEW_H_
---- /dev/null
-+++ b/chrome/browser/ui/views/toolbar/oxygen_menu_view.cc
-@@ -0,0 +1,181 @@
-+// Copyright 2026 The Oxygen Browser Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+#include "chrome/browser/ui/views/toolbar/oxygen_menu_view.h"
-+
-+#include <memory>
-+#include <utility>
 +
 +#include "base/functional/bind.h"
-+#include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/oxygen/privacy/oxygen_privacy_prefs.h"
 +#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/themes/theme_service.h"
++#include "chrome/browser/themes/theme_service_factory.h"
 +#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-+#include "chrome/grit/theme_resources.h"
++#include "chrome/browser/ui/webui/top_chrome/top_chrome_web_ui_controller.h"
++#include "chrome/browser/ui/webui/webui_embedding_context.h"
 +#include "components/prefs/pref_service.h"
 +#include "components/tabs/public/tab_interface.h"
 +#include "content/public/browser/web_contents.h"
-+#include "ui/base/metadata/metadata_impl_macros.h"
-+#include "ui/base/models/image_model.h"
-+#include "ui/views/accessibility/view_accessibility.h"
-+#include "ui/views/controls/button/toggle_button.h"
-+#include "ui/views/controls/image_view.h"
-+#include "ui/views/controls/label.h"
-+#include "ui/views/controls/separator.h"
-+#include "ui/views/layout/box_layout.h"
-+#include "ui/views/layout/box_layout_view.h"
-+#include "ui/views/style/typography.h"
-+#include "ui/views/view_class_properties.h"
++#include "content/public/browser/web_ui.h"
 +
 +namespace {
 +
 +using oxygen::privacy::Protection;
 +
-+constexpr int kMenuWidth = 288;
-+constexpr int kRowHeight = 36;
-+constexpr int kSectionSpacing = 8;
-+
-+std::u16string GetProtectionLabel(Protection protection) {
++std::string GetProtectionLabel(Protection protection) {
 +  switch (protection) {
 +    case Protection::kAdBlocking:
-+      return u"Block ads";
++      return "Block ads";
 +    case Protection::kTrackerBlocking:
-+      return u"Block trackers";
++      return "Block trackers";
 +    case Protection::kFingerprintingProtection:
-+      return u"Fingerprinting protection";
++      return "Fingerprinting protection";
 +    case Protection::kTrackingParameterStripping:
-+      return u"Clean tracking links";
++      return "Clean tracking links";
 +  }
 +}
 +
-+GURL GetActiveTabUrl(BrowserWindowInterface* browser) {
-+  tabs::TabInterface* tab = browser->GetActiveTabInterface();
++GURL GetActiveTabUrl(content::WebUI* web_ui) {
++  BrowserWindowInterface* browser =
++      webui::GetBrowserWindowInterface(web_ui->GetWebContents());
++  tabs::TabInterface* tab = browser ? browser->GetActiveTabInterface() : nullptr;
 +  return tab ? tab->GetContents()->GetLastCommittedURL() : GURL();
-+}
-+
-+std::unique_ptr<views::Separator> CreateSectionSeparator() {
-+  auto separator = std::make_unique<views::Separator>();
-+  separator->SetProperty(views::kMarginsKey,
-+                         gfx::Insets::VH(kSectionSpacing, 0));
-+  return separator;
 +}
 +
 +}  // namespace
 +
-+OxygenMenuView::OxygenMenuView(BrowserWindowInterface* browser)
-+    : prefs_(browser->GetProfile()->GetPrefs()),
-+      site_url_(GetActiveTabUrl(browser)) {
-+  SetLayoutManager(std::make_unique<views::BoxLayout>(
-+      views::BoxLayout::Orientation::kVertical));
-+
-+  AddHeader();
-+
-+  if (oxygen::privacy::CanToggleProtectionsForSite(site_url_)) {
-+    AddChildView(CreateSectionSeparator());
-+    site_toggle_ =
-+        AddToggleRow(u"Protections on this site",
-+                     base::BindRepeating(&OxygenMenuView::OnSiteToggled,
-+                                         base::Unretained(this)))
-+            .second;
-+  }
-+
-+  AddChildView(CreateSectionSeparator());
-+  for (Protection protection : oxygen::privacy::kAllProtections) {
-+    auto [label, toggle] = AddToggleRow(
-+        GetProtectionLabel(protection),
-+        base::BindRepeating(&OxygenMenuView::OnProtectionToggled,
-+                            base::Unretained(this), protection));
-+    protection_rows_.push_back({protection, label, toggle});
-+  }
-+
++OxygenMenuPageHandler::OxygenMenuPageHandler(
++    mojo::PendingReceiver<oxygen_menu::mojom::PageHandler> receiver,
++    mojo::PendingRemote<oxygen_menu::mojom::Page> page,
++    content::WebUI* web_ui,
++    TopChromeWebUIController* controller)
++    : web_ui_(web_ui),
++      controller_(controller),
++      prefs_(Profile::FromWebUI(web_ui)->GetPrefs()),
++      site_url_(GetActiveTabUrl(web_ui)),
++      receiver_(this, std::move(receiver)),
++      page_(std::move(page)) {
 +  pref_change_registrar_.Init(prefs_);
-+  const auto update = base::BindRepeating(&OxygenMenuView::UpdateFromPrefs,
-+                                          base::Unretained(this));
++  const auto on_change = base::BindRepeating(
++      &OxygenMenuPageHandler::OnPrefsChanged, base::Unretained(this));
 +  for (Protection protection : oxygen::privacy::kAllProtections) {
 +    pref_change_registrar_.Add(oxygen::privacy::GetPrefName(protection),
-+                               update);
++                               on_change);
 +  }
-+  pref_change_registrar_.Add(oxygen::privacy::kExemptSites, update);
-+  UpdateFromPrefs();
++  pref_change_registrar_.Add(oxygen::privacy::kExemptSites, on_change);
 +}
 +
-+OxygenMenuView::~OxygenMenuView() = default;
++OxygenMenuPageHandler::~OxygenMenuPageHandler() = default;
 +
-+void OxygenMenuView::AddHeader() {
-+  auto* header = AddChildView(std::make_unique<views::BoxLayoutView>());
-+  header->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
-+  header->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kCenter);
-+  header->SetBetweenChildSpacing(12);
-+  // Sets the menu's width; the rows below stretch to it.
-+  header->SetPreferredSize(gfx::Size(kMenuWidth, 40));
++void OxygenMenuPageHandler::GetState(GetStateCallback callback) {
++  std::move(callback).Run(BuildState());
++}
 +
-+  header->AddChildView(std::make_unique<views::ImageView>(
-+      ui::ImageModel::FromResourceId(IDR_OXYGEN_MENU_RING)));
++void OxygenMenuPageHandler::SetSiteProtectionsEnabled(bool enabled) {
++  oxygen::privacy::SetProtectionsEnabledForSite(*prefs_, site_url_, enabled);
++}
 +
-+  auto* titles = header->AddChildView(std::make_unique<views::BoxLayoutView>());
-+  titles->SetOrientation(views::BoxLayout::Orientation::kVertical);
-+  titles->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kStart);
-+  header->SetFlexForView(titles, 1);
++void OxygenMenuPageHandler::SetProtectionEnabled(int32_t id, bool enabled) {
++  if (id < 0 ||
++      static_cast<size_t>(id) >= oxygen::privacy::kAllProtections.size()) {
++    receiver_.ReportBadMessage("Unknown protection");
++    return;
++  }
++  oxygen::privacy::SetProtectionEnabled(
++      *prefs_, oxygen::privacy::kAllProtections[id], enabled);
++}
 +
-+  titles->AddChildView(std::make_unique<views::Label>(
-+      u"Oxygen", views::style::CONTEXT_DIALOG_TITLE));
++void OxygenMenuPageHandler::ShowUI() {
++  if (auto embedder = controller_->embedder()) {
++    embedder->ShowUI();
++  }
++}
 +
++oxygen_menu::mojom::MenuStatePtr OxygenMenuPageHandler::BuildState() const {
++  auto state = oxygen_menu::mojom::MenuState::New();
 +  if (oxygen::privacy::CanToggleProtectionsForSite(site_url_)) {
-+    auto* site = titles->AddChildView(std::make_unique<views::Label>(
-+        base::UTF8ToUTF16(oxygen::privacy::GetSiteKey(site_url_)),
-+        views::style::CONTEXT_LABEL, views::style::STYLE_SECONDARY));
-+    site->SetElideBehavior(gfx::ELIDE_HEAD);
++    state->site = oxygen::privacy::GetSiteKey(site_url_);
 +  }
-+}
-+
-+std::pair<views::Label*, views::ToggleButton*> OxygenMenuView::AddToggleRow(
-+    const std::u16string& text,
-+    views::Button::PressedCallback callback) {
-+  auto* row = AddChildView(std::make_unique<views::BoxLayoutView>());
-+  row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
-+  row->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kCenter);
-+  row->SetMinimumCrossAxisSize(kRowHeight);
-+
-+  auto* label = row->AddChildView(std::make_unique<views::Label>(
-+      text, views::style::CONTEXT_LABEL, views::style::STYLE_PRIMARY));
-+  label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-+  row->SetFlexForView(label, 1);
-+
-+  auto* toggle = row->AddChildView(
-+      std::make_unique<views::ToggleButton>(std::move(callback)));
-+  toggle->GetViewAccessibility().SetName(text);
-+  return {label, toggle};
-+}
-+
-+void OxygenMenuView::OnSiteToggled() {
-+  oxygen::privacy::SetProtectionsEnabledForSite(*prefs_, site_url_,
-+                                                site_toggle_->GetIsOn());
-+}
-+
-+void OxygenMenuView::OnProtectionToggled(Protection protection) {
-+  for (const ProtectionRow& row : protection_rows_) {
-+    if (row.protection == protection) {
-+      oxygen::privacy::SetProtectionEnabled(*prefs_, protection,
-+                                            row.toggle->GetIsOn());
-+    }
-+  }
-+}
-+
-+void OxygenMenuView::UpdateFromPrefs() {
-+  const bool site_enabled =
++  state->site_enabled =
 +      oxygen::privacy::AreProtectionsEnabledForSite(*prefs_, site_url_);
-+  if (site_toggle_) {
-+    site_toggle_->SetIsOn(site_enabled);
++  state->dark = ThemeServiceFactory::GetForProfile(
++                    Profile::FromWebUI(web_ui_))
++                    ->BrowserUsesDarkColors();
++
++  const auto& protections = oxygen::privacy::kAllProtections;
++  for (size_t i = 0; i < protections.size(); ++i) {
++    auto protection = oxygen_menu::mojom::Protection::New();
++    protection->id = static_cast<int32_t>(i);
++    protection->label = GetProtectionLabel(protections[i]);
++    protection->enabled =
++        oxygen::privacy::IsProtectionEnabled(*prefs_, protections[i]);
++    state->protections.push_back(std::move(protection));
 +  }
-+  // With protections off for this site, the global switches don't apply here,
-+  // so they are shown but greyed out.
-+  for (const ProtectionRow& row : protection_rows_) {
-+    row.toggle->SetIsOn(
-+        oxygen::privacy::IsProtectionEnabled(*prefs_, row.protection));
-+    row.toggle->SetEnabled(site_enabled);
-+    row.label->SetEnabled(site_enabled);
++  return state;
++}
++
++void OxygenMenuPageHandler::OnPrefsChanged() {
++  page_->SetState(BuildState());
++}
+--- /dev/null
++++ b/chrome/browser/resources/oxygen_menu/BUILD.gn
+@@ -0,0 +1,24 @@
++# Copyright 2026 The Oxygen Browser Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++import("//ui/webui/resources/tools/build_webui.gni")
++
++build_webui("build") {
++  grd_prefix = "oxygen_menu"
++  static_files = [
++    "oxygen_logo.png",
++    "oxygen_menu.html",
++  ]
++  ts_files = [ "oxygen_menu.ts" ]
++
++  mojo_files_deps =
++      [ "//chrome/browser/ui/webui/oxygen_menu:mojo_bindings_ts__generator" ]
++  mojo_files = [ "$root_gen_dir/chrome/browser/ui/webui/oxygen_menu/oxygen_menu.mojom-webui.ts" ]
++
++  ts_deps = [
++    "//ui/webui/resources/js:build_ts",
++    "//ui/webui/resources/mojo:build_ts",
++  ]
++  webui_context_type = "trusted"
++}
+--- /dev/null
++++ b/chrome/browser/resources/oxygen_menu/oxygen_menu.html
+@@ -0,0 +1,307 @@
++<!doctype html>
++<html dir="ltr" lang="en">
++  <head>
++    <meta charset="utf-8">
++    <title>Oxygen</title>
++    <style>
++      /* Oxygen frost palette, light by default; html[dark] for dark. */
++      html {
++        --ox-ink: #101722;
++        --ox-ink-2: rgba(16, 23, 34, 0.58);
++        --ox-ink-3: rgba(16, 23, 34, 0.40);
++        --ox-bg-top: #FBFCFE;
++        --ox-bg-bottom: #EFF3F7;
++        --ox-card: rgba(255, 255, 255, 0.78);
++        --ox-card-hover: rgba(255, 255, 255, 0.98);
++        --ox-hairline: rgba(18, 32, 52, 0.08);
++        --ox-sheen: rgba(255, 255, 255, 0.95);
++        --ox-glow: rgba(150, 190, 225, 0.42);
++        --ox-ice-ring: rgba(98, 136, 170, 0.55);
++        --ox-track-on: #5E7D99;
++        --ox-thumb-on: #FFFFFF;
++        --ox-track-off: rgba(18, 32, 52, 0.14);
++        --ox-thumb-off: #FFFFFF;
++        --ox-status-on: #3E6F8F;
++
++        background: linear-gradient(180deg, var(--ox-bg-top), var(--ox-bg-bottom));
++        color: var(--ox-ink);
++        font-family: "Segoe UI Variable Text", "Segoe UI Variable Display",
++            -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
++        -webkit-font-smoothing: antialiased;
++      }
++
++      html[dark] {
++        --ox-ink: #EEF3F8;
++        --ox-ink-2: rgba(226, 235, 245, 0.60);
++        --ox-ink-3: rgba(226, 235, 245, 0.38);
++        --ox-bg-top: #171B23;
++        --ox-bg-bottom: #0F1218;
++        --ox-card: rgba(255, 255, 255, 0.04);
++        --ox-card-hover: rgba(255, 255, 255, 0.075);
++        --ox-hairline: rgba(220, 236, 252, 0.08);
++        --ox-sheen: rgba(255, 255, 255, 0.05);
++        --ox-glow: rgba(178, 214, 244, 0.20);
++        --ox-ice-ring: rgba(214, 234, 252, 0.6);
++        --ox-track-on: #D6E6F4;
++        --ox-thumb-on: #10141B;
++        --ox-track-off: rgba(220, 236, 252, 0.14);
++        --ox-thumb-off: rgba(238, 243, 248, 0.88);
++        --ox-status-on: #BFDDF5;
++      }
++
++      * {
++        box-sizing: border-box;
++      }
++
++      body {
++        margin: 0;
++        user-select: none;
++        width: 304px;
++      }
++
++      button {
++        background: none;
++        border: 0;
++        color: inherit;
++        cursor: pointer;
++        font: inherit;
++        margin: 0;
++        outline: none;
++        padding: 0;
++        text-align: start;
++      }
++
++      .menu {
++        display: flex;
++        flex-direction: column;
++        gap: 12px;
++        padding: 18px 14px 14px;
++      }
++
++      /* Header */
++      .hero {
++        align-items: center;
++        display: flex;
++        gap: 14px;
++        padding: 0 4px 2px;
++      }
++
++      .ring-wrap {
++        flex-shrink: 0;
++        height: 46px;
++        position: relative;
++        width: 46px;
++      }
++
++      .ring-wrap::before {
++        background: radial-gradient(circle, var(--ox-glow), transparent 68%);
++        content: '';
++        inset: -14px;
++        position: absolute;
++        transition: opacity 400ms ease;
++      }
++
++      .ring {
++        height: 46px;
++        position: relative;
++        transition: filter 400ms ease, opacity 400ms ease,
++            transform 500ms cubic-bezier(0.2, 0.9, 0.25, 1);
++        width: 46px;
++      }
++
++      .paused .ring-wrap::before {
++        opacity: 0;
++      }
++
++      .paused .ring {
++        filter: grayscale(1);
++        opacity: 0.45;
++        transform: scale(0.92);
++      }
++
++      .titles {
++        display: flex;
++        flex-direction: column;
++        gap: 2px;
++        min-width: 0;
++      }
++
++      .title {
++        font-size: 17px;
++        font-weight: 650;
++        letter-spacing: -0.02em;
++      }
++
++      .status {
++        align-items: center;
++        color: var(--ox-ink-2);
++        display: flex;
++        font-size: 12.5px;
++        gap: 6px;
++        overflow: hidden;
++        white-space: nowrap;
++      }
++
++      .status-dot {
++        background: var(--ox-status-on);
++        border-radius: 50%;
++        box-shadow: 0 0 8px var(--ox-status-on);
++        flex-shrink: 0;
++        height: 6px;
++        transition: background-color 300ms ease, box-shadow 300ms ease;
++        width: 6px;
++      }
++
++      .paused .status-dot {
++        background: var(--ox-ink-3);
++        box-shadow: none;
++      }
++
++      #statusText {
++        overflow: hidden;
++        text-overflow: ellipsis;
++      }
++
++      /* Switch rows */
++      .card {
++        background: var(--ox-card);
++        border: 1px solid var(--ox-hairline);
++        border-radius: 14px;
++        box-shadow: inset 0 1px 0 var(--ox-sheen);
++        overflow: hidden;
++      }
++
++      .card[hidden] {
++        display: none;
++      }
++
++      .row {
++        align-items: center;
++        display: flex;
++        gap: 12px;
++        min-height: 44px;
++        padding: 0 14px;
++        transition: background-color 160ms ease, opacity 300ms ease;
++        width: 100%;
++      }
++
++      .row + .row {
++        border-top: 1px solid var(--ox-hairline);
++      }
++
++      .row:hover {
++        background: var(--ox-card-hover);
++      }
++
++      .row:focus-visible {
++        box-shadow: inset 0 0 0 2px var(--ox-ice-ring);
++      }
++
++      .row[disabled] {
++        cursor: default;
++        opacity: 0.42;
++      }
++
++      .row[disabled]:hover {
++        background: none;
++      }
++
++      .label {
++        flex: 1;
++        font-size: 13.5px;
++        font-weight: 500;
++      }
++
++      .site-row .label {
++        display: flex;
++        flex-direction: column;
++      }
++
++      .site-name {
++        color: var(--ox-ink-3);
++        font-size: 12px;
++        font-weight: 400;
++      }
++
++      .section {
++        color: var(--ox-ink-3);
++        font-size: 11px;
++        font-weight: 600;
++        letter-spacing: 0.06em;
++        padding: 2px 6px 0;
++        text-transform: uppercase;
++      }
++
++      .switch {
++        background: var(--ox-track-off);
++        border-radius: 999px;
++        flex-shrink: 0;
++        height: 22px;
++        position: relative;
++        transition: background-color 220ms ease;
++        width: 38px;
++      }
++
++      .switch::after {
++        background: var(--ox-thumb-off);
++        border-radius: 50%;
++        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
++        content: '';
++        height: 16px;
++        left: 3px;
++        position: absolute;
++        top: 3px;
++        transition: background-color 220ms ease,
++            transform 280ms cubic-bezier(0.2, 0.9, 0.25, 1.15);
++        width: 16px;
++      }
++
++      [aria-checked="true"] > .switch {
++        background: var(--ox-track-on);
++      }
++
++      [aria-checked="true"] > .switch::after {
++        background: var(--ox-thumb-on);
++        transform: translateX(16px);
++      }
++
++      @media (prefers-reduced-motion: reduce) {
++        * {
++          transition-duration: 1ms !important;
++        }
++      }
++    </style>
++  </head>
++  <body>
++    <div id="menu" class="menu">
++      <div class="hero">
++        <div class="ring-wrap">
++          <img class="ring" src="oxygen_logo.png" alt="">
++        </div>
++        <div class="titles">
++          <div class="title">Oxygen</div>
++          <div class="status">
++            <span class="status-dot" aria-hidden="true"></span>
++            <span id="statusText" role="status"></span>
++          </div>
++        </div>
++      </div>
++
++      <div id="siteCard" class="card" hidden>
++        <button id="siteRow" class="row site-row" type="button" role="switch"
++            aria-checked="true">
++          <span class="label">
++            <span>Protections on this site</span>
++            <span id="siteName" class="site-name"></span>
++          </span>
++          <span class="switch" aria-hidden="true"></span>
++        </button>
++      </div>
++
++      <div class="section">Protections</div>
++      <div id="protections" class="card"></div>
++    </div>
++
++    <script type="module" src="oxygen_menu.js"></script>
++  </body>
++</html>
+--- /dev/null
++++ b/chrome/browser/resources/oxygen_menu/oxygen_menu.ts
+@@ -0,0 +1,92 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++import {assert} from 'chrome://resources/js/assert.js';
++
++import type {MenuState, Protection} from './oxygen_menu.mojom-webui.js';
++import {browserProxyFactory} from './oxygen_menu.mojom-webui.js';
++
++const {callbackRouter, handler} = browserProxyFactory.getInstance();
++
++function getElement<T extends HTMLElement>(id: string): T {
++  const element = document.getElementById(id);
++  assert(element);
++  return element as T;
++}
++
++const menu = getElement<HTMLElement>('menu');
++const statusText = getElement<HTMLElement>('statusText');
++const siteCard = getElement<HTMLElement>('siteCard');
++const siteRow = getElement<HTMLButtonElement>('siteRow');
++const siteName = getElement<HTMLElement>('siteName');
++const protectionsCard = getElement<HTMLElement>('protections');
++
++// Rows of the protection switches, by protection id.
++const protectionRows = new Map<number, HTMLButtonElement>();
++
++function createProtectionRow(protection: Protection): HTMLButtonElement {
++  const row = document.createElement('button');
++  row.type = 'button';
++  row.className = 'row';
++  row.setAttribute('role', 'switch');
++
++  const label = document.createElement('span');
++  label.className = 'label';
++  label.textContent = protection.label;
++
++  const toggle = document.createElement('span');
++  toggle.className = 'switch';
++  toggle.setAttribute('aria-hidden', 'true');
++
++  row.append(label, toggle);
++  row.addEventListener('click', () => {
++    const enabled = row.getAttribute('aria-checked') !== 'true';
++    row.setAttribute('aria-checked', String(enabled));
++    handler.setProtectionEnabled(protection.id, enabled);
++  });
++  return row;
++}
++
++function render(state: MenuState) {
++  document.documentElement.toggleAttribute('dark', state.dark);
++
++  const isSite = state.site.length > 0;
++  const paused = isSite && !state.siteEnabled;
++  menu.classList.toggle('paused', paused);
++  statusText.textContent = !isSite ? 'Privacy protections' :
++      paused                       ? `Paused on ${state.site}` :
++                                     `Protecting ${state.site}`;
++
++  siteCard.hidden = !isSite;
++  siteName.textContent = state.site;
++  siteRow.setAttribute('aria-checked', String(state.siteEnabled));
++
++  for (const protection of state.protections) {
++    let row = protectionRows.get(protection.id);
++    if (!row) {
++      row = createProtectionRow(protection);
++      protectionRows.set(protection.id, row);
++      protectionsCard.append(row);
++    }
++    row.setAttribute('aria-checked', String(protection.enabled));
++    // The global switches don't apply on a site with protections paused.
++    row.disabled = paused;
 +  }
 +}
 +
-+BEGIN_METADATA(OxygenMenuView)
-+END_METADATA
++siteRow.addEventListener('click', () => {
++  const enabled = siteRow.getAttribute('aria-checked') !== 'true';
++  handler.setSiteProtectionsEnabled(enabled);
++});
++
++callbackRouter.setState.addListener(render);
++
++async function init() {
++  const {state} = await handler.getState();
++  render(state);
++  // Show the bubble once it has content to size itself to.
++  requestAnimationFrame(() => handler.showUI());
++}
++
++void init();
+--- a/chrome/browser/resources/BUILD.gn
++++ b/chrome/browser/resources/BUILD.gn
+@@ -105,6 +105,7 @@
+       "support_tool:resources",
+       "tab_group_home:resources",
+       "tab_group_shared:resources",
++      "oxygen_menu:resources",
+       "tab_search:resources",
+       "web_app_internals:resources",
+       "webnn_internals:resources",
+--- a/chrome/browser/ui/webui/BUILD.gn
++++ b/chrome/browser/ui/webui/BUILD.gn
+@@ -144,6 +144,7 @@
+       "//chrome/browser/ui/webui/side_panel/history_clusters",
+       "//chrome/browser/ui/webui/side_panel/read_anything",
+       "//chrome/browser/ui/webui/side_panel/tabs_from_other_devices",
++      "//chrome/browser/ui/webui/oxygen_menu",
+       "//chrome/browser/ui/webui/tab_search",
+       "//chrome/browser/ui/webui/web_app_internals",
+       "//chrome/browser/ui/webui/webnn_internals",
+--- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
++++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
+@@ -140,6 +140,7 @@
+ #include "chrome/browser/ui/webui/side_panel/tabs_from_other_devices/tabs_from_other_devices_side_panel_ui.h"
+ #include "chrome/browser/ui/webui/support_tool/support_tool_ui.h"
+ #include "chrome/browser/ui/webui/system/system_info_ui.h"
++#include "chrome/browser/ui/webui/oxygen_menu/oxygen_menu_ui.h"
+ #include "chrome/browser/ui/webui/tab_search/tab_search_ui.h"
+ #include "chrome/browser/ui/webui/user_education_internals/user_education_internals_ui.h"
+ #include "chrome/browser/ui/webui/web_app_internals/web_app_internals_ui.h"
+@@ -414,6 +415,7 @@
+   map.AddWebUIConfig(std::make_unique<SupportToolUIConfig>());
+   map.AddWebUIConfig(std::make_unique<SystemInfoUIConfig>());
+   map.AddWebUIConfig(std::make_unique<tabs::TabGroupHomeUIConfig>());
++  map.AddWebUIConfig(std::make_unique<OxygenMenuUIConfig>());
+   map.AddWebUIConfig(std::make_unique<TabSearchUIConfig>());
+   map.AddWebUIConfig(std::make_unique<TabsFromOtherDevicesUIConfig>());
+   map.AddWebUIConfig(std::make_unique<TermsUIConfig>());
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -586,6 +586,7 @@
+       "//chrome/browser/ui/webui/side_panel/reading_list",
+       "//chrome/browser/ui/webui/side_panel/reading_list:mojo_bindings",
+       "//chrome/browser/ui/webui/side_panel/tabs_from_other_devices",
++      "//chrome/browser/ui/webui/oxygen_menu",
+       "//chrome/browser/ui/webui/tab_search",
+       "//chrome/browser/ui/webui/tab_search:mojo_bindings",
+       "//chrome/browser/ui/webui/user_education_internals",
+--- a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
++++ b/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
+@@ -88,6 +88,7 @@
+ #include "chrome/browser/ui/webui/side_panel/reading_list/reading_list_ui.h"
+ #include "chrome/browser/ui/webui/side_panel/tabs_from_other_devices/tabs_from_other_devices_side_panel_ui.h"
+ #include "chrome/browser/ui/webui/tab_search/tab_search.mojom.h"
++#include "chrome/browser/ui/webui/oxygen_menu/oxygen_menu_ui.h"
+ #include "chrome/browser/ui/webui/tab_search/tab_search_ui.h"
+ #include "chrome/browser/ui/webui/user_education_internals/user_education_internals_ui.h"
+ #include "chrome/browser/ui/webui/web_app_internals/web_app_internals.mojom.h"
+@@ -571,6 +572,8 @@
+   registry.AddGlobal<metrics_reporter::mojom::PageMetricsHost>(
+       base::BindRepeating(&BindMetricsReporterService));
+ 
++  registry.ForWebUI<OxygenMenuUI>()
++      .Add<oxygen_menu::mojom::PageHandlerFactory>();
+   registry.ForWebUI<TabSearchUI>()
+       .Add<tab_search::mojom::PageHandlerFactory>()
+       .Add<tab_search::mojom::SearchHandler>();
+--- a/chrome/chrome_paks.gni
++++ b/chrome/chrome_paks.gni
+@@ -281,6 +281,7 @@
+         "$root_gen_dir/chrome/support_tool_resources.pak",
+         "$root_gen_dir/chrome/tab_group_home_resources.pak",
+         "$root_gen_dir/chrome/tab_group_shared_resources.pak",
++        "$root_gen_dir/chrome/oxygen_menu_resources.pak",
+         "$root_gen_dir/chrome/tab_search_resources.pak",
+         "$root_gen_dir/chrome/web_app_internals_resources.pak",
+         "$root_gen_dir/chrome/webnn_internals_resources.pak",
+--- a/tools/gritsettings/resource_ids.spec
++++ b/tools/gritsettings/resource_ids.spec
+@@ -1810,6 +1810,11 @@
+     "includes": [10140],
+   },
+ 
++  "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/oxygen_menu/resources.grd": {
++    "META": {"sizes": {"includes": [10]}},
++    "includes": [10300],
++  },
++
+   "<(SHARED_INTERMEDIATE_DIR)/THIS_IS_A_PLACEHOLDER.grd": {
+     "META": {"sizes": {"includes": [800]}},
+     "includes": [12000],
+--- a/tools/metrics/histograms/metadata/page/histograms.xml
++++ b/tools/metrics/histograms/metadata/page/histograms.xml
+@@ -1103,6 +1103,7 @@
+   <variant name=".NewTabFooter"/>
+   <variant name=".OmniboxEverywhere"/>
+   <variant name=".OmniboxPopup"/>
++  <variant name=".OxygenMenu"/>
+   <variant name=".PerformanceSidePanel"/>
+   <variant name=".ReadAnythingUntrusted"/>
+   <variant name=".ReadingList"/>
