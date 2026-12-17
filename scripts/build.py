@@ -325,7 +325,8 @@ def stage_prepare(args: argparse.Namespace, build_dir: Path, source_tree: Path, 
     # Assemble Rust toolchain inside build/src/third_party/rust-toolchain
     populate_rust_toolchain(source_tree, cleanup_staging=args.low_disk)
 
-    # Apply patches: 1) ungoogled-chromium -> 2) ungoogled-chromium-windows -> 3) Oxygen
+    # Apply patches: 1) ungoogled-chromium -> 2) ungoogled-chromium-windows.
+    # Oxygen's own patches come after domain substitution (below).
     patch_bin = source_tree / PATCH_BIN_RELPATH
     get_logger().info("Applying ungoogled-chromium core patches...")
     uc_patches.apply_patches(
@@ -339,11 +340,6 @@ def stage_prepare(args: argparse.Namespace, build_dir: Path, source_tree: Path, 
         source_tree,
         patch_bin_path=patch_bin,
     )
-    get_logger().info("Applying Oxygen overlay patches...")
-    apply_oxygen_patches(source_tree, dry_run=False)
-    get_logger().info("Applying Oxygen Pure Ring branding & icon assets...")
-    apply_branding_overlay(source_tree)
-
     # Domain substitution (upstream + Oxygen extras)
     upstream_dom_sub = (
         UPSTREAM_CORE_DIR / "domain_substitution.list"
@@ -364,6 +360,13 @@ def stage_prepare(args: argparse.Namespace, build_dir: Path, source_tree: Path, 
         source_tree,
         None,
     )
+
+    # Oxygen's patches are made against the domain-substituted tree (they are
+    # exported from a built tree), so they go on last.
+    get_logger().info("Applying Oxygen overlay patches...")
+    apply_oxygen_patches(source_tree, dry_run=False)
+    get_logger().info("Applying Oxygen branding assets...")
+    apply_branding_overlay(source_tree)
 
 
 def populate_rust_toolchain(source_tree: Path, cleanup_staging: bool = False) -> None:
