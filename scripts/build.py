@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import ctypes
 import importlib.util
 import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from _paths import (
@@ -195,6 +197,49 @@ def read_noncomment_lines(path: Path) -> list[str]:
         if cleaned:
             lines.append(cleaned)
     return lines
+
+
+# Exit code of a `--ci` build that ran out of time; the next CI job resumes it.
+BUILD_TIMEOUT_EXIT_CODE = 124
+
+
+class BuildTimeout(Exception):
+    pass
+
+
+def run_in_vcvars_with_timeout(*cmd_args: str, cwd: Path, timeout: float) -> None:
+    """Like run_in_vcvars, but stops the build gracefully after `timeout` seconds."""
+    cmd_lines = [
+        f'call "{get_vcvars_path()}" >nul',
+        "set DEPOT_TOOLS_WIN_TOOLCHAIN=0",
+        " ".join(f'"{a}"' for a in cmd_args),
+        "exit\n",
+    ]
+    with subprocess.Popen(
+        ("cmd.exe", "/k"),
+        stdin=subprocess.PIPE,
+        cwd=str(cwd),
+        encoding=ENCODING,
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+    ) as proc:
+        proc.stdin.write("\n".join(cmd_lines))
+        proc.stdin.close()
+        try:
+            proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            # Ctrl+Break lets Ninja finish writing its logs, so the next run
+            # picks up where this one stopped.
+            get_logger().info("Build time budget used up; stopping Ninja.")
+            for _ in range(3):
+                ctypes.windll.kernel32.GenerateConsoleCtrlEvent(1, proc.pid)
+                time.sleep(1)
+            try:
+                proc.wait(30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise BuildTimeout()
+        if proc.returncode != 0:
+            raise subprocess.CalledProcessError(proc.returncode, cmd_args)
 
 
 def stage_prepare(args: argparse.Namespace, build_dir: Path, source_tree: Path, downloads_cache: Path) -> None:
@@ -406,6 +451,9 @@ def compose_args_gn(args: argparse.Namespace, source_tree: Path) -> str:
 
 def stage_configure(args: argparse.Namespace, source_tree: Path) -> None:
     out_dir = source_tree / "out" / "Default"
+    if args.ci and (out_dir / "build.ninja").exists():
+        get_logger().info("out/Default is already configured; resuming the build.")
+        return
     out_dir.mkdir(parents=True, exist_ok=True)
     args_gn_text = compose_args_gn(args, source_tree)
     (out_dir / "args.gn").write_text(args_gn_text, encoding=ENCODING)
@@ -477,7 +525,12 @@ def stage_compile(args: argparse.Namespace, source_tree: Path) -> None:
     ninja_cmd.extend(args.targets)
 
     get_logger().info("Starting Ninja build: %s", " ".join(ninja_cmd))
-    run_in_vcvars(*ninja_cmd, cwd=source_tree)
+    if args.ci:
+        run_in_vcvars_with_timeout(
+            *ninja_cmd, cwd=source_tree, timeout=args.timeout_hours * 3600
+        )
+    else:
+        run_in_vcvars(*ninja_cmd, cwd=source_tree)
 
 
 def parse_args() -> argparse.Namespace:
@@ -521,6 +574,19 @@ def parse_args() -> argparse.Namespace:
         default=["chrome", "chromedriver", "mini_installer"],
         help="Ninja targets to compile (e.g. `--targets chrome` for fast dev iteration).",
     )
+    parser.add_argument(
+        "--ci",
+        action="store_true",
+        help="Continuous-integration mode: resume an existing build tree, stop "
+        "the compile after --timeout-hours with exit code 124 so another job "
+        "can continue it, and package the installer and zip when it finishes.",
+    )
+    parser.add_argument(
+        "--timeout-hours",
+        type=float,
+        default=4.5,
+        help="Compile time budget in --ci mode (default: %(default)s).",
+    )
     parser.add_argument("--x86", action="store_true", help="Target 32-bit x86 instead of x64.")
     parser.add_argument("--arm", action="store_true", help="Target Windows ARM64 instead of x64.")
     parser.add_argument("--disable-ssl-verification", action="store_true")
@@ -550,7 +616,15 @@ def main() -> int:
     if args.stage in ("all", "configure"):
         stage_configure(args, source_tree)
     if args.stage in ("all", "compile"):
-        stage_compile(args, source_tree)
+        try:
+            stage_compile(args, source_tree)
+        except BuildTimeout:
+            return BUILD_TIMEOUT_EXIT_CODE
+        if args.ci:
+            subprocess.run(
+                [sys.executable, str(Path(__file__).with_name("package.py"))],
+                check=True,
+            )
 
     return 0
 

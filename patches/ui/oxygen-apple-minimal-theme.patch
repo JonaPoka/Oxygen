@@ -1126,12 +1126,18 @@
  
 --- a/chrome/browser/resources/new_tab_page_third_party/BUILD.gn
 +++ b/chrome/browser/resources/new_tab_page_third_party/BUILD.gn
-@@ -9,7 +9,10 @@
+@@ -9,7 +9,16 @@
  
  build_webui("build") {
    grd_prefix = "new_tab_page_third_party"
 -  static_files = [ "new_tab_page_third_party.html" ]
 +  static_files = [
++    "engine_brave.png",
++    "engine_duckduckgo.png",
++    "engine_ecosia.png",
++    "engine_mojeek.png",
++    "engine_qwant.png",
++    "engine_startpage.png",
 +    "new_tab_page_third_party.html",
 +    "oxygen_logo.png",
 +  ]
@@ -1215,7 +1221,7 @@
        }
  
        html[has-custom-background] {
-@@ -29,28 +70,906 @@
+@@ -29,28 +70,925 @@
              url(chrome://theme/IDR_THEME_NTP_BACKGROUND@2x?$i18n{themeId}) 2x);
        }
  
@@ -1227,7 +1233,18 @@
 -        align-items: center;
 -        display: flex;
 -        height: 100vh;
-+        margin: 0;
+-        justify-content: center;
+         margin: 0;
+-      }
+-
+-      cr-most-visited {
+-        --most-visited-focus-shadow: 0 0 0 2px var(--ntp-focus-shadow-color);
+-        --most-visited-text-color: var(--ntp-theme-text-color);
+-        --most-visited-text-shadow: none;
+-      }
+-
+-      html[has-custom-background] cr-most-visited {
+-        --most-visited-text-shadow: 0 0 16px rgba(0, 0, 0, .3);
 +        min-height: 100vh;
 +      }
 +
@@ -1286,7 +1303,7 @@
 +        display: grid;
 +        gap: 10px 8px;
 +        grid-template-columns: repeat(6, 92px);
-         justify-content: center;
++        justify-content: center;
 +      }
 +
 +      @media (max-width: 640px) {
@@ -1445,17 +1462,7 @@
 +        font-size: 24px;
 +        font-weight: 600;
 +        letter-spacing: -0.025em;
-         margin: 0;
--      }
--
--      cr-most-visited {
--        --most-visited-focus-shadow: 0 0 0 2px var(--ntp-focus-shadow-color);
--        --most-visited-text-color: var(--ntp-theme-text-color);
--        --most-visited-text-shadow: none;
--      }
--
--      html[has-custom-background] cr-most-visited {
--        --most-visited-text-shadow: 0 0 16px rgba(0, 0, 0, .3);
++        margin: 0;
 +        text-align: center;
 +      }
 +
@@ -1613,6 +1620,19 @@
 +
 +      .engine-mark {
 +        align-items: center;
++        border-radius: 12px;
++        display: flex;
++        height: 40px;
++        justify-content: center;
++        transition: transform 260ms cubic-bezier(0.2, 0.9, 0.25, 1);
++        width: 40px;
++      }
++
++      .engine[aria-checked="true"] .engine-mark {
++        transform: scale(1.06);
++      }
++
++      .monogram-mark {
 +        background: var(--ox-ice-fill);
 +        border-radius: 12px;
 +        display: flex;
@@ -1624,7 +1644,13 @@
 +        width: 40px;
 +      }
 +
-+      .engine[aria-checked="true"] .engine-mark {
++      .engine-mark img {
++        border-radius: 11px;
++        height: 40px;
++        width: 40px;
++      }
++
++      .engine[aria-checked="true"] .monogram-mark {
 +        background: var(--ox-cta);
 +        color: var(--ox-cta-ink);
 +      }
@@ -2138,7 +2164,7 @@
    </body>
 --- a/chrome/browser/resources/new_tab_page_third_party/new_tab_page_third_party.ts
 +++ b/chrome/browser/resources/new_tab_page_third_party/new_tab_page_third_party.ts
-@@ -2,31 +2,518 @@
+@@ -2,31 +2,526 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
  
@@ -2397,7 +2423,15 @@
 +    const mark = document.createElement('span');
 +    mark.className = 'engine-mark';
 +    mark.setAttribute('aria-hidden', 'true');
-+    mark.textContent = engine.name.charAt(0);
++    const logo = document.createElement('img');
++    logo.alt = '';
++    logo.src = engine.icon;
++    // Falls back to the engine's initial if the logo can't be shown.
++    logo.addEventListener('error', () => {
++      mark.classList.add('monogram-mark');
++      mark.textContent = engine.name.charAt(0);
++    }, {once: true});
++    mark.append(logo);
 +
 +    const name = document.createElement('span');
 +    name.className = 'engine-name';
@@ -2727,7 +2761,7 @@
  
  // A generic theme.
  struct Theme {
-@@ -27,6 +28,39 @@
+@@ -27,6 +28,41 @@
    most_visited.mojom.MostVisitedTheme most_visited;
  };
  
@@ -2756,6 +2790,8 @@
 +  // The engine's prepopulate ID.
 +  int32 id;
 +  string name;
++  // The engine's logo, a file in the new tab page's resources.
++  string icon;
 +};
 +
 +// A bookmark shown under the logo on the new tab page.
@@ -2767,7 +2803,7 @@
  // Used by the WebUI page to bootstrap bidirectional communication.
  interface PageHandlerFactory {
    // The WebUI page's |BrowserProxy| singleton calls this method when the page
-@@ -39,10 +73,47 @@
+@@ -39,10 +75,47 @@
  interface PageHandler {
    // Called to update the theme.
    UpdateTheme();
@@ -2967,7 +3003,7 @@
  #include "build/build_config.h"
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/themes/theme_properties.h"
-@@ -21,9 +36,116 @@
+@@ -21,9 +36,121 @@
  #include "ui/native_theme/native_theme.h"
  
  #if !BUILDFLAG(IS_ANDROID)
@@ -3047,10 +3083,15 @@
 +struct OnboardingSearchEngine {
 +  int id;
 +  const char* name;
++  const char* icon;
 +};
 +constexpr OnboardingSearchEngine kOnboardingSearchEngines[] = {
-+    {92, "DuckDuckGo"}, {109, "Brave Search"}, {113, "Startpage"},
-+    {94, "Qwant"},      {103, "Mojeek"},       {101, "Ecosia"},
++    {92, "DuckDuckGo", "engine_duckduckgo.png"},
++    {109, "Brave Search", "engine_brave.png"},
++    {113, "Startpage", "engine_startpage.png"},
++    {94, "Qwant", "engine_qwant.png"},
++    {103, "Mojeek", "engine_mojeek.png"},
++    {101, "Ecosia", "engine_ecosia.png"},
 +};
 +
 +// The browser name without the " — <profile>" suffix that multi-profile
@@ -3085,7 +3126,7 @@
  
  NewTabPageThirdPartyHandler::NewTabPageThirdPartyHandler(
      mojo::PendingReceiver<new_tab_page_third_party::mojom::PageHandler>
-@@ -33,6 +155,11 @@
+@@ -33,6 +160,11 @@
      content::WebContents* web_contents)
      : profile_(profile),
        web_contents_(web_contents),
@@ -3097,7 +3138,7 @@
        page_{std::move(pending_page)},
        receiver_{this, std::move(pending_page_handler)} {
    // Listen for theme installation.
-@@ -40,15 +167,281 @@
+@@ -40,15 +172,282 @@
  #if BUILDFLAG(IS_ANDROID)
    native_theme_observation_.Observe(ui::NativeTheme::GetInstanceForNativeUi());
    Observe(web_contents);
@@ -3149,6 +3190,7 @@
 +    auto engine = new_tab_page_third_party::mojom::SearchEngine::New();
 +    engine->id = entry.id;
 +    engine->name = entry.name;
++    engine->icon = entry.icon;
 +    engines.push_back(std::move(engine));
 +  }
 +
@@ -3379,7 +3421,7 @@
  }
  
  void NewTabPageThirdPartyHandler::OnThemeChanged() {
-@@ -63,6 +456,171 @@
+@@ -63,6 +462,171 @@
  #if BUILDFLAG(IS_ANDROID)
  void NewTabPageThirdPartyHandler::OnColorProviderChanged() {
    NotifyAboutTheme();
@@ -3551,7 +3593,7 @@
  }
  #endif  // BUILDFLAG(IS_ANDROID)
  
-@@ -76,6 +634,7 @@
+@@ -76,6 +640,7 @@
        color_utils::IsDark(most_visited->background_color);
    theme->text_color = color_provider.GetColor(kColorNewTabPageText);
    most_visited->is_dark = !color_utils::IsDark(theme->text_color);

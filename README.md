@@ -7,9 +7,28 @@
 <p align="center">A calm, privacy-focused browser built on
 <a href="https://github.com/ungoogled-software/ungoogled-chromium">ungoogled-chromium</a>.</p>
 
+<p align="center">
+<a href="https://github.com/JonaPoka/Oxygen/actions/workflows/build-windows.yml"><img src="https://github.com/JonaPoka/Oxygen/actions/workflows/build-windows.yml/badge.svg" alt="Windows build"></a>
+</p>
+
 > **Status:** early alpha, Windows only. The privacy switches in the Oxygen
 > menu are saved but not enforced yet: ad blocking and fingerprinting
 > protection are the next things being built.
+
+## Download
+
+Builds are published on the [Releases](https://github.com/JonaPoka/Oxygen/releases)
+page: an installer (`..._installer_x64.exe`) and a portable zip. Windows
+SmartScreen may warn about them because the builds aren't code-signed yet.
+
+Releases come from GitHub Actions: pushing a `v*` tag builds Oxygen on
+Windows and publishes it; the workflow can also be run by hand from the
+Actions tab. Chromium is too big to compile within one GitHub job, so the
+workflow chains up to 16 jobs and a build takes roughly a day.
+
+Linux and macOS aren't supported yet. Oxygen's build scripts are Windows-only
+for now, and macOS releases would also need an Apple Developer ID to sign and
+notarize the app.
 
 ## What's inside
 

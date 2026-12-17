@@ -1,0 +1,501 @@
+# Builds Oxygen for Windows x64 and, for version tags, publishes a release.
+#
+# Chromium takes far longer to compile than one GitHub-hosted job may run (6 h),
+# so the build is split into chained stages: each compiles for up to 4.5 hours,
+# then hands the unfinished build tree to the next stage as an artifact. The
+# stage that finishes uploads the installer and portable zip.
+# Adapted from ungoogled-chromium-windows (BSD-3-Clause).
+name: Build Windows
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  stage-1:
+    runs-on: windows-2022
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - name: Prepare
+        uses: ./.github/actions/prepare
+      - name: Build
+        id: stage
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: false
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+  stage-2:
+    needs: stage-1
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      ALREADY_BUILT: ${{ needs.stage-1.outputs.finished == 'true' }}
+    steps:
+      # Once a stage finishes the build, the rest only pass the result on.
+      - name: Already built
+        id: done
+        if: env.ALREADY_BUILT == 'true'
+        shell: bash
+        run: echo "finished=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        if: env.ALREADY_BUILT != 'true'
+        with:
+          submodules: recursive
+      - name: Prepare
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/prepare
+      - name: Build
+        id: stage
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.done.outputs.finished || steps.stage.outputs.finished }}
+  stage-3:
+    needs: stage-2
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      ALREADY_BUILT: ${{ needs.stage-2.outputs.finished == 'true' }}
+    steps:
+      # Once a stage finishes the build, the rest only pass the result on.
+      - name: Already built
+        id: done
+        if: env.ALREADY_BUILT == 'true'
+        shell: bash
+        run: echo "finished=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        if: env.ALREADY_BUILT != 'true'
+        with:
+          submodules: recursive
+      - name: Prepare
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/prepare
+      - name: Build
+        id: stage
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.done.outputs.finished || steps.stage.outputs.finished }}
+  stage-4:
+    needs: stage-3
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      ALREADY_BUILT: ${{ needs.stage-3.outputs.finished == 'true' }}
+    steps:
+      # Once a stage finishes the build, the rest only pass the result on.
+      - name: Already built
+        id: done
+        if: env.ALREADY_BUILT == 'true'
+        shell: bash
+        run: echo "finished=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        if: env.ALREADY_BUILT != 'true'
+        with:
+          submodules: recursive
+      - name: Prepare
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/prepare
+      - name: Build
+        id: stage
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.done.outputs.finished || steps.stage.outputs.finished }}
+  stage-5:
+    needs: stage-4
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      ALREADY_BUILT: ${{ needs.stage-4.outputs.finished == 'true' }}
+    steps:
+      # Once a stage finishes the build, the rest only pass the result on.
+      - name: Already built
+        id: done
+        if: env.ALREADY_BUILT == 'true'
+        shell: bash
+        run: echo "finished=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        if: env.ALREADY_BUILT != 'true'
+        with:
+          submodules: recursive
+      - name: Prepare
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/prepare
+      - name: Build
+        id: stage
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.done.outputs.finished || steps.stage.outputs.finished }}
+  stage-6:
+    needs: stage-5
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      ALREADY_BUILT: ${{ needs.stage-5.outputs.finished == 'true' }}
+    steps:
+      # Once a stage finishes the build, the rest only pass the result on.
+      - name: Already built
+        id: done
+        if: env.ALREADY_BUILT == 'true'
+        shell: bash
+        run: echo "finished=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        if: env.ALREADY_BUILT != 'true'
+        with:
+          submodules: recursive
+      - name: Prepare
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/prepare
+      - name: Build
+        id: stage
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.done.outputs.finished || steps.stage.outputs.finished }}
+  stage-7:
+    needs: stage-6
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      ALREADY_BUILT: ${{ needs.stage-6.outputs.finished == 'true' }}
+    steps:
+      # Once a stage finishes the build, the rest only pass the result on.
+      - name: Already built
+        id: done
+        if: env.ALREADY_BUILT == 'true'
+        shell: bash
+        run: echo "finished=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        if: env.ALREADY_BUILT != 'true'
+        with:
+          submodules: recursive
+      - name: Prepare
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/prepare
+      - name: Build
+        id: stage
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.done.outputs.finished || steps.stage.outputs.finished }}
+  stage-8:
+    needs: stage-7
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      ALREADY_BUILT: ${{ needs.stage-7.outputs.finished == 'true' }}
+    steps:
+      # Once a stage finishes the build, the rest only pass the result on.
+      - name: Already built
+        id: done
+        if: env.ALREADY_BUILT == 'true'
+        shell: bash
+        run: echo "finished=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        if: env.ALREADY_BUILT != 'true'
+        with:
+          submodules: recursive
+      - name: Prepare
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/prepare
+      - name: Build
+        id: stage
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.done.outputs.finished || steps.stage.outputs.finished }}
+  stage-9:
+    needs: stage-8
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      ALREADY_BUILT: ${{ needs.stage-8.outputs.finished == 'true' }}
+    steps:
+      # Once a stage finishes the build, the rest only pass the result on.
+      - name: Already built
+        id: done
+        if: env.ALREADY_BUILT == 'true'
+        shell: bash
+        run: echo "finished=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        if: env.ALREADY_BUILT != 'true'
+        with:
+          submodules: recursive
+      - name: Prepare
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/prepare
+      - name: Build
+        id: stage
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.done.outputs.finished || steps.stage.outputs.finished }}
+  stage-10:
+    needs: stage-9
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      ALREADY_BUILT: ${{ needs.stage-9.outputs.finished == 'true' }}
+    steps:
+      # Once a stage finishes the build, the rest only pass the result on.
+      - name: Already built
+        id: done
+        if: env.ALREADY_BUILT == 'true'
+        shell: bash
+        run: echo "finished=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        if: env.ALREADY_BUILT != 'true'
+        with:
+          submodules: recursive
+      - name: Prepare
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/prepare
+      - name: Build
+        id: stage
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.done.outputs.finished || steps.stage.outputs.finished }}
+  stage-11:
+    needs: stage-10
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      ALREADY_BUILT: ${{ needs.stage-10.outputs.finished == 'true' }}
+    steps:
+      # Once a stage finishes the build, the rest only pass the result on.
+      - name: Already built
+        id: done
+        if: env.ALREADY_BUILT == 'true'
+        shell: bash
+        run: echo "finished=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        if: env.ALREADY_BUILT != 'true'
+        with:
+          submodules: recursive
+      - name: Prepare
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/prepare
+      - name: Build
+        id: stage
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.done.outputs.finished || steps.stage.outputs.finished }}
+  stage-12:
+    needs: stage-11
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      ALREADY_BUILT: ${{ needs.stage-11.outputs.finished == 'true' }}
+    steps:
+      # Once a stage finishes the build, the rest only pass the result on.
+      - name: Already built
+        id: done
+        if: env.ALREADY_BUILT == 'true'
+        shell: bash
+        run: echo "finished=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        if: env.ALREADY_BUILT != 'true'
+        with:
+          submodules: recursive
+      - name: Prepare
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/prepare
+      - name: Build
+        id: stage
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.done.outputs.finished || steps.stage.outputs.finished }}
+  stage-13:
+    needs: stage-12
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      ALREADY_BUILT: ${{ needs.stage-12.outputs.finished == 'true' }}
+    steps:
+      # Once a stage finishes the build, the rest only pass the result on.
+      - name: Already built
+        id: done
+        if: env.ALREADY_BUILT == 'true'
+        shell: bash
+        run: echo "finished=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        if: env.ALREADY_BUILT != 'true'
+        with:
+          submodules: recursive
+      - name: Prepare
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/prepare
+      - name: Build
+        id: stage
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.done.outputs.finished || steps.stage.outputs.finished }}
+  stage-14:
+    needs: stage-13
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      ALREADY_BUILT: ${{ needs.stage-13.outputs.finished == 'true' }}
+    steps:
+      # Once a stage finishes the build, the rest only pass the result on.
+      - name: Already built
+        id: done
+        if: env.ALREADY_BUILT == 'true'
+        shell: bash
+        run: echo "finished=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        if: env.ALREADY_BUILT != 'true'
+        with:
+          submodules: recursive
+      - name: Prepare
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/prepare
+      - name: Build
+        id: stage
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.done.outputs.finished || steps.stage.outputs.finished }}
+  stage-15:
+    needs: stage-14
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      ALREADY_BUILT: ${{ needs.stage-14.outputs.finished == 'true' }}
+    steps:
+      # Once a stage finishes the build, the rest only pass the result on.
+      - name: Already built
+        id: done
+        if: env.ALREADY_BUILT == 'true'
+        shell: bash
+        run: echo "finished=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        if: env.ALREADY_BUILT != 'true'
+        with:
+          submodules: recursive
+      - name: Prepare
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/prepare
+      - name: Build
+        id: stage
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.done.outputs.finished || steps.stage.outputs.finished }}
+  stage-16:
+    needs: stage-15
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      ALREADY_BUILT: ${{ needs.stage-15.outputs.finished == 'true' }}
+    steps:
+      # Once a stage finishes the build, the rest only pass the result on.
+      - name: Already built
+        id: done
+        if: env.ALREADY_BUILT == 'true'
+        shell: bash
+        run: echo "finished=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        if: env.ALREADY_BUILT != 'true'
+        with:
+          submodules: recursive
+      - name: Prepare
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/prepare
+      - name: Build
+        id: stage
+        if: env.ALREADY_BUILT != 'true'
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.done.outputs.finished || steps.stage.outputs.finished }}
+  release:
+    needs: stage-16
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check that the build finished
+        if: needs.stage-16.outputs.finished != 'true'
+        run: |
+          echo "The build did not finish in 16 stages."
+          exit 1
+      - name: Download installer and zip
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/download-artifact@v5
+        with:
+          name: oxygen-windows-x64
+          path: dist
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" dist/* \
+            --repo "${{ github.repository }}" \
+            --title "Oxygen ${{ github.ref_name }}" \
+            --generate-notes --prerelease
