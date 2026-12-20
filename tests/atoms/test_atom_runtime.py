@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
+import os
 import http.server
 import json
 import sys
@@ -30,6 +32,8 @@ from test_new_identity_button import (MENU_URL, DevTools,  # noqa: E402
                                       DevToolsError, connect)
 
 TIMEOUT = 20
+# The signed files of the official Atoms, as GitHub Pages serves them.
+ATOMS = Path(os.environ.get("OXYGEN_ATOMS_REPO", r"E:\Oxygen-Atoms")) / "docs" / "atoms"
 DOWNLOADS = {"/cat.png": "image/png", "/notes.pdf": "application/pdf",
              "/data.bin": "application/octet-stream"}
 
@@ -141,8 +145,8 @@ class Session:
         # DevTools may not create a tab with this address, but may go there.
         self.devtools.call("Page.navigate", page, url="chrome://atoms")
         wait_for(lambda: self.evaluate(page, f"""(() => {{
-            const card = [...document.querySelectorAll('.card')].find(
-                card => card.querySelector('.name')?.firstChild.textContent === '{name}');
+            const card = [...document.querySelectorAll('.atom')].find(
+                card => card.querySelector('h3')?.textContent === '{name}');
             const link = [...(card?.querySelectorAll('button.link') || [])].find(
                 button => button.textContent === 'Settings');
             link?.click();
@@ -178,14 +182,25 @@ def browser_with(executable: Path, *atoms: str,
         prefs["download"] = {"default_directory": str(downloads),
                              "prompt_for_download": False}
         preferences.write_text(json.dumps(prefs), encoding="utf-8")
-        browser = Browser(executable, profile, [server.url("start")],
-                          ["--remote-debugging-port=0"])
+        atoms_server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), functools.partial(QuietFiles, directory=str(ATOMS)))
+        threading.Thread(target=atoms_server.serve_forever, daemon=True).start()
+        browser = Browser(executable, profile, [server.url("start")], [
+            "--remote-debugging-port=0",
+            f"--oxygen-atoms-url=http://127.0.0.1:{atoms_server.server_port}/"])
         try:
             yield Session(connect(profile), server, profile, downloads)
         finally:
             browser.close()
             server.shutdown()
             server.server_close()
+            atoms_server.shutdown()
+            atoms_server.server_close()
+
+
+class QuietFiles(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args) -> None:  # noqa: A002
+        pass
 
 
 TESTS: dict[str, Callable[[Path], None]] = {}
@@ -201,25 +216,30 @@ def off_by_default(executable: Path) -> None:
     with browser_with(executable) as session:
         page = session.open("about:blank#atoms")
         session.devtools.call("Page.navigate", page, url="chrome://atoms")
-        states = wait_for(lambda: session.evaluate(page, """Object.fromEntries(
-            [...document.querySelectorAll('#builtIn .card')].map(card => [
-              card.querySelector('.name').firstChild.textContent,
-              card.querySelector('.switch').getAttribute('aria-checked')]))"""),
-                          "the list of Atoms")
-        on = [name for name, state in states.items() if state == "true"]
-        expect(on == ["Reject cookie banners"], f"on by default: {on}")
-        expect(len(states) == 8, f"listed: {list(states)}")
-        time.sleep(3)
-        running = [t["url"] for t in session.targets() if "oxygen-atom-" in t["url"]]
-        expect(not running, f"background parts run without Atoms: {running}")
+        lists = """Object.fromEntries(['installed', 'available'].map(id => [id,
+            [...document.querySelectorAll(`#${id} .atom h3`)].map(e => e.textContent)]))"""
+        # The page gets the catalog when it opens.
+        found = wait_for(lambda: (lambda f: f if len(f["available"]) == 7 else None)(
+            session.evaluate(page, lists)), "the Atoms that can be downloaded")
+        expect(found["installed"] == ["Reject cookie banners"],
+               f"installed at first: {found['installed']}")
+        expect(not any("oxygen-atom-" in t["url"] for t in session.targets()),
+               "background parts run without Atoms")
+        # Each card has a thumbnail and a banner, decoded by the browser.
+        wait_for(lambda: session.evaluate(
+            page, "[...document.querySelectorAll('.atom img')]"
+                  ".filter(i => i.complete && i.naturalWidth).length") == 16,
+                 "the pictures of all 8 Atoms")
 
-        # The switch starts and stops the background part.
-        switch = """[...document.querySelectorAll('.card')].find(card =>
-            card.querySelector('.name')?.firstChild.textContent === 'Daylight')
-            .querySelector('.switch').click()"""
-        session.evaluate(page, switch)
+        # "Get" downloads it and switches it on; the switch stops it again.
+        card = """[...document.querySelectorAll('.atom')].find(card =>
+            card.querySelector('h3').textContent === 'Daylight')"""
+        session.evaluate(page, f"{card}.querySelector('.control button').click()")
         session.background(1)
-        session.evaluate(page, switch)
+        wait_for(lambda: session.evaluate(
+            page, f"{card}?.querySelector('.switch')?.getAttribute('aria-checked')")
+            == "true", "Daylight to be listed as installed")
+        session.evaluate(page, f"{card}.querySelector('.switch').click()")
         wait_for(lambda: not any("oxygen-atom-" in t["url"] for t in session.targets()),
                  "the background part to stop")
 

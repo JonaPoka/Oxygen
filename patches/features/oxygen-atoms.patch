@@ -625,7 +625,7 @@
 +}  // namespace oxygen::atoms
 --- /dev/null
 +++ b/chrome/browser/oxygen/atoms/BUILD.gn
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,116 @@
 +# Copyright 2026 The Oxygen Browser Authors
 +# Use of this source code is governed by a BSD-style license that can be
 +# found in the LICENSE file.
@@ -633,39 +633,11 @@
 +import("//testing/test.gni")
 +
 +builtin_atom_files = [
-+  "builtin/automata/atom.json",
-+  "builtin/automata/background.js",
-+  "builtin/automata/blocks.js",
-+  "builtin/automata/settings.css",
-+  "builtin/automata/settings.html",
-+  "builtin/automata/settings.js",
-+  "builtin/daylight/atom.json",
-+  "builtin/daylight/background.js",
-+  "builtin/file_system/atom.json",
-+  "builtin/file_system/background.js",
-+  "builtin/file_system/rules.js",
-+  "builtin/file_system/settings.html",
-+  "builtin/file_system/settings.js",
-+  "builtin/midnight/atom.json",
 +  "builtin/reject_cookies/atom.json",
 +  "builtin/reject_cookies/reject.js",
-+  "builtin/resource_manager/atom.json",
-+  "builtin/resource_manager/background.js",
-+  "builtin/resource_manager/policy.js",
-+  "builtin/resource_manager/settings.html",
-+  "builtin/resource_manager/settings.js",
-+  "builtin/theme_studio/atom.json",
-+  "builtin/theme_studio/background.js",
-+  "builtin/theme_studio/settings.html",
-+  "builtin/theme_studio/settings.js",
-+  "builtin/theme_studio/themes.js",
 +  "builtin/youtube_ads/atom.json",
 +  "builtin/youtube_ads/page.css",
 +  "builtin/youtube_ads/page.js",
-+  "builtin/youtube_downloader/atom.json",
-+  "builtin/youtube_downloader/background.js",
-+  "builtin/youtube_downloader/page.css",
-+  "builtin/youtube_downloader/page.js",
 +]
 +
 +# The Atoms that come with Oxygen, compiled into the browser with their hashes.
@@ -686,6 +658,8 @@
 +  sources = [
 +    "atom_approvals.cc",
 +    "atom_approvals.h",
++    "atom_catalog.cc",
++    "atom_catalog.h",
 +    "atom_files.cc",
 +    "atom_files.h",
 +    "atom_manifest.cc",
@@ -698,6 +672,8 @@
 +    "atom_programs.h",
 +    "atom_service.cc",
 +    "atom_service.h",
++    "atom_updater.cc",
++    "atom_updater.h",
 +    "builtin_atoms.cc",
 +    "builtin_atoms.h",
 +  ]
@@ -743,6 +719,7 @@
 +test("oxygen_atoms_unittests") {
 +  sources = [
 +    "atom_approvals_unittest.cc",
++    "atom_catalog_unittest.cc",
 +    "atom_manifest_unittest.cc",
 +    "atom_package_unittest.cc",
 +    "atom_programs_unittest.cc",
@@ -767,7 +744,7 @@
 +}
 --- /dev/null
 +++ b/chrome/browser/oxygen/atoms/atom_manifest.h
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,153 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -776,6 +753,7 @@
 +#define CHROME_BROWSER_OXYGEN_ATOMS_ATOM_MANIFEST_H_
 +
 +#include <map>
++#include <optional>
 +#include <set>
 +#include <string>
 +#include <string_view>
@@ -879,6 +857,9 @@
 +  std::string background;
 +  // A page for the Atom's settings, opened from the Atoms page.
 +  std::string options_page;
++  // Pictures for the Atoms page, .png or .webp: a square icon, and a wide banner.
++  std::string icon;
++  std::string banner;
 +  // More files that the background part or the settings page load.
 +  std::vector<std::string> assets;
 +  std::set<Permission> permissions;
@@ -889,6 +870,8 @@
 +  bool enabled_by_default = true;
 +};
 +
++// The permission with this name in atom.json.
++std::optional<Permission> FindPermission(std::string_view name);
 +// The name of a permission in atom.json, and what it means for users.
 +std::string_view GetPermissionName(Permission permission);
 +std::string_view DescribePermission(Permission permission);
@@ -906,15 +889,18 @@
 +// "example.com" also stands for its subdomains, and "*" for every site.
 +bool IsValidSite(std::string_view site);
 +// Relative paths of letters, digits, "-" and "_", ending in .js, .css, .html,
-+// .json, .svg or .png.
++// .json, .svg, .png or .webp.
 +bool IsValidFilePath(std::string_view path);
++
++// 3 to 64 lowercase letters, digits and "-".
++bool IsValidAtomId(std::string_view id);
 +
 +}  // namespace oxygen::atoms
 +
 +#endif  // CHROME_BROWSER_OXYGEN_ATOMS_ATOM_MANIFEST_H_
 --- /dev/null
 +++ b/chrome/browser/oxygen/atoms/atom_manifest.cc
-@@ -0,0 +1,550 @@
+@@ -0,0 +1,574 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -946,12 +932,6 @@
 +
 +bool IsLowerAlnum(char c) {
 +  return base::IsAsciiLower(c) || base::IsAsciiDigit(c);
-+}
-+
-+bool IsValidId(std::string_view id) {
-+  return id.size() >= 3 && id.size() <= 64 && IsLowerAlnum(id.front()) &&
-+         IsLowerAlnum(id.back()) &&
-+         std::ranges::all_of(id, [](char c) { return IsLowerAlnum(c) || c == '-'; });
 +}
 +
 +bool IsValidVersion(std::string_view version) {
@@ -1049,8 +1029,10 @@
 +  if (!background.empty()) {
 +    files.insert(background);
 +  }
-+  if (!options_page.empty()) {
-+    files.insert(options_page);
++  for (const std::string& file : {options_page, icon, banner}) {
++    if (!file.empty()) {
++      files.insert(file);
++    }
 +  }
 +  for (const ScriptEntry& script : scripts) {
 +    files.insert(script.file);
@@ -1110,6 +1092,21 @@
 +
 +}  // namespace
 +
++bool IsValidAtomId(std::string_view id) {
++  return id.size() >= 3 && id.size() <= 64 && IsLowerAlnum(id.front()) &&
++         IsLowerAlnum(id.back()) &&
++         std::ranges::all_of(id, [](char c) { return IsLowerAlnum(c) || c == '-'; });
++}
++
++std::optional<Permission> FindPermission(std::string_view name) {
++  for (const auto& [permission, permission_name] : kPermissionNames) {
++    if (permission_name == name) {
++      return permission;
++    }
++  }
++  return std::nullopt;
++}
++
 +std::string_view GetPermissionName(Permission permission) {
 +  for (const auto& [value, name] : kPermissionNames) {
 +    if (value == permission) {
@@ -1162,7 +1159,8 @@
 +bool IsValidFilePath(std::string_view path) {
 +  if (path.size() > 128 ||
 +      std::ranges::none_of(std::to_array<std::string_view>(
-+                               {".js", ".css", ".html", ".json", ".svg", ".png"}),
++                               {".js", ".css", ".html", ".json", ".svg", ".png",
++                                ".webp"}),
 +                           [&](std::string_view type) { return path.ends_with(type); })) {
 +    return false;
 +  }
@@ -1208,7 +1206,7 @@
 +    return value->GetString();
 +  };
 +  const std::optional<std::string> id = read_text("id", 64, true);
-+  if (!id || !IsValidId(*id)) {
++  if (!id || !IsValidAtomId(*id)) {
 +    return base::unexpected(
 +        "atom.json: \"id\" must be 3 to 64 lowercase letters, digits and \"-\"");
 +  }
@@ -1338,6 +1336,18 @@
 +  if (std::optional<std::string> error =
 +          read_file("options", ".html", &manifest.options_page)) {
 +    return base::unexpected(*error);
++  }
++  for (const auto& [key, out] :
++       {std::pair("icon", &manifest.icon), std::pair("banner", &manifest.banner)}) {
++    if (const base::Value* value = reader.Take(key)) {
++      if (!value->is_string() || !IsValidFilePath(value->GetString()) ||
++          !(value->GetString().ends_with(".png") ||
++            value->GetString().ends_with(".webp"))) {
++        return base::unexpected(
++            base::StrCat({"atom.json: \"", key, "\" must be a .png or .webp file"}));
++      }
++      *out = value->GetString();
++    }
 +  }
 +  if (const base::Value* assets = reader.Take("assets")) {
 +    if (!assets->is_list() || assets->GetList().size() > 50) {
@@ -1760,7 +1770,7 @@
 +}  // namespace oxygen::atoms
 --- /dev/null
 +++ b/chrome/browser/oxygen/atoms/atom_service.h
-@@ -0,0 +1,266 @@
+@@ -0,0 +1,300 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1771,6 +1781,7 @@
 +#include <map>
 +#include <memory>
 +#include <optional>
++#include <set>
 +#include <string>
 +#include <vector>
 +
@@ -1784,6 +1795,7 @@
 +#include "base/task/sequenced_task_runner.h"
 +#include "base/types/expected.h"
 +#include "chrome/browser/oxygen/atoms/atom_approvals.h"
++#include "chrome/browser/oxygen/atoms/atom_catalog.h"
 +#include "chrome/browser/oxygen/atoms/atom_files.h"
 +#include "chrome/browser/oxygen/atoms/atom_manifest.h"
 +#include "chrome/browser/oxygen/atoms/atom_package.h"
@@ -1801,7 +1813,8 @@
 +enum class Source {
 +  // Comes with Oxygen, compiled into the browser.
 +  kBuiltIn,
-+  // A signed .oxatom file that the user installed and allowed.
++  // A signed .oxatom file that the user installed and allowed, or that Oxygen
++  // downloaded from the official Atoms.
 +  kInstalled,
 +  // A folder that the user allowed in developer mode.
 +  kDeveloper,
@@ -1834,6 +1847,11 @@
 +  std::vector<std::string> programs;
 +  bool changes_colors = false;
 +  bool has_settings = false;
++  bool has_icon = false;
++  bool has_banner = false;
++  // Made by Oxygen: in the browser, or signed with the official key.
++  bool official = false;
++  bool removable = false;
 +  // FormatFingerprint() of the key that signed it, for installed Atoms.
 +  std::string publisher;
 +  // For developer Atoms.
@@ -1888,6 +1906,9 @@
 +  std::string content_fingerprint;
 +  // The version that it replaces, if any.
 +  std::optional<std::string> replaces_version;
++  // An update that may do more than the version before: more sites, permissions
++  // or programs.
++  bool asks_for_more = false;
 +};
 +
 +// The Oxygen Atoms of a profile: loads and verifies them, and tells which are
@@ -1903,7 +1924,8 @@
 +  AtomService(PrefService& prefs,
 +              const base::FilePath& atoms_dir,
 +              base::span<const BuiltinAtomFile> builtin,
-+              std::optional<DeviceKey> device_key);
++              std::optional<DeviceKey> device_key,
++              const PublicKey& official_key = kOfficialKey);
 +  AtomService(const AtomService&) = delete;
 +  AtomService& operator=(const AtomService&) = delete;
 +  ~AtomService() override;
@@ -1943,12 +1965,28 @@
 +  // Reads a folder that the user picked, in developer mode only.
 +  void InspectFolder(const base::FilePath& folder, InspectCallback callback);
 +
-+  // Installs what InspectPackage() or InspectFolder() read, after the user
-+  // allowed it. Calls back with an error, or an empty string.
++  // Reads an official Atom that Oxygen downloaded. It must be this Atom, signed
++  // with the official key, and newer than what is there.
++  void InspectOfficial(std::string contents,
++                       const std::string& id,
++                       const std::string& version,
++                       InspectCallback callback);
++
++  // Installs what was inspected, after the user allowed it. Calls back with an error, or an empty string.
 +  void Approve(const std::string& token,
 +               base::OnceCallback<void(std::string)> callback);
 +  // Forgets an inspected Atom that the user didn't allow.
 +  void Discard(const std::string& token);
++
++  // The official Atoms that are switched on, also if they aren't on this PC yet.
++  std::set<std::string> GetWantedAtoms() const;
++  // The version that can run, or an empty string.
++  std::string GetVersion(const std::string& id) const;
++  bool IsAbsent(const std::string& id) const;
++  // Whether no Atom of somebody else has this id.
++  bool IsOfficialOrAbsent(const std::string& id) const;
++  // The bytes of an Atom's icon or banner, empty if it has none.
++  std::string GetImage(const std::string& id, bool banner) const;
 +
 +  // Removes an installed, developer or unknown Atom.
 +  void Remove(const std::string& id, base::OnceClosure callback);
@@ -2006,13 +2044,19 @@
 +                   Approval::Kind kind,
 +                   base::FilePath folder,
 +                   base::expected<PackageFile, std::string> file);
++  // Every Atom, with downloaded versions of those in the browser in their place.
++  std::vector<const LoadedAtom*> Atoms() const;
 +  const LoadedAtom* Find(const std::string& id) const;
++  const LoadedAtom* FindBuiltin(const std::string& id) const;
++  bool IsOfficial(const LoadedAtom& atom) const;
++  bool IsOnByDefault(const LoadedAtom& atom) const;
 +  bool IsEnabled(const LoadedAtom& atom) const;
 +  AtomInfo ToInfo(const LoadedAtom& atom) const;
 +  void NotifyChanged();
 +
 +  const raw_ref<PrefService> prefs_;
 +  const base::FilePath atoms_dir_;
++  const PublicKey official_key_;
 +  std::unique_ptr<ApprovalStore> approvals_;
 +  scoped_refptr<base::SequencedTaskRunner> file_task_runner_;
 +  std::vector<LoadedAtom> builtin_atoms_;
@@ -2029,7 +2073,7 @@
 +#endif  // CHROME_BROWSER_OXYGEN_ATOMS_ATOM_SERVICE_H_
 --- /dev/null
 +++ b/chrome/browser/oxygen/atoms/atom_service.cc
-@@ -0,0 +1,663 @@
+@@ -0,0 +1,819 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2082,6 +2126,21 @@
 +  return {sites.begin(), sites.end()};
 +}
 +
++// Whether `after` may do something that the user didn't allow with `before`.
++bool AsksForMore(const AtomManifest& before, const AtomManifest& after) {
++  const std::vector<std::string> old_sites = GetSites(before);
++  return !std::ranges::includes(before.permissions, after.permissions) ||
++         std::ranges::any_of(after.programs,
++                             [&](const ProgramEntry& program) {
++                               return !std::ranges::contains(
++                                   before.programs, program.name,
++                                   &ProgramEntry::name);
++                             }) ||
++         (!before.RunsOnAllSites() &&
++          !std::ranges::includes(old_sites, GetSites(after))) ||
++         (after.UsesMainWorld() && !before.UsesMainWorld());
++}
++
 +std::set<std::string> GetPaths(const AtomPackage& package) {
 +  std::set<std::string> paths;
 +  for (const auto& [path, contents] : package.files) {
@@ -2124,9 +2183,11 @@
 +AtomService::AtomService(PrefService& prefs,
 +                         const base::FilePath& atoms_dir,
 +                         base::span<const BuiltinAtomFile> builtin,
-+                         std::optional<DeviceKey> device_key)
++                         std::optional<DeviceKey> device_key,
++                         const PublicKey& official_key)
 +    : prefs_(prefs),
 +      atoms_dir_(atoms_dir),
++      official_key_(official_key),
 +      file_task_runner_(base::ThreadPool::CreateSequencedTaskRunner(
 +          {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
 +           base::TaskShutdownBehavior::BLOCK_SHUTDOWN})) {
@@ -2208,8 +2269,15 @@
 +      other_atoms_.push_back(std::move(atom));
 +      continue;
 +    }
-+    other_atoms_.push_back(VerifyThirdParty(std::move(file->package),
-+                                            Source::kInstalled, folder_name));
++    LoadedAtom atom = VerifyThirdParty(std::move(file->package),
++                                       Source::kInstalled, folder_name);
++    // The browser itself was updated and has a newer version now.
++    if (const LoadedAtom* builtin = FindBuiltin(atom.manifest.id);
++        builtin && IsOfficial(atom) &&
++        !IsNewerVersion(atom.manifest.version, builtin->manifest.version)) {
++      continue;
++    }
++    other_atoms_.push_back(std::move(atom));
 +  }
 +  for (auto& [id, package] : state->folders) {
 +    if (!package.has_value()) {
@@ -2237,7 +2305,12 @@
 +  atom.folder_name = folder_name;
 +  atom.manifest.id = folder_name;
 +  atom.manifest.name = folder_name;
-+  auto manifest = ParseManifest(package.manifest_json, Trust::kThirdParty);
++  // The signature is checked below.
++  const bool is_official = source == Source::kInstalled &&
++                           package.publisher_key == official_key_;
++  auto manifest =
++      ParseManifest(package.manifest_json,
++                    is_official ? Trust::kOfficial : Trust::kThirdParty);
 +  if (!manifest.has_value()) {
 +    atom.problem = manifest.error();
 +  } else if (manifest->GetFiles() != GetPaths(package)) {
@@ -2270,9 +2343,7 @@
 +    atom.problem = source == Source::kDeveloper
 +                       ? "The files changed. Reload to allow them."
 +                       : "The Atom changed since you allowed it.";
-+  } else if (std::ranges::any_of(builtin_atoms_, [&](const LoadedAtom& builtin) {
-+               return builtin.manifest.id == atom.manifest.id;
-+             })) {
++  } else if (!is_official && FindBuiltin(atom.manifest.id)) {
 +    atom.problem = "An Atom of Oxygen has the same id.";
 +  }
 +  if (!atom.problem.empty() && source == Source::kInstalled) {
@@ -2281,15 +2352,52 @@
 +  return atom;
 +}
 +
++std::vector<const AtomService::LoadedAtom*> AtomService::Atoms() const {
++  std::vector<const LoadedAtom*> atoms;
++  for (const LoadedAtom& builtin : builtin_atoms_) {
++    const auto newer = std::ranges::find_if(
++        other_atoms_, [&](const LoadedAtom& atom) {
++          return IsOfficial(atom) && atom.manifest.id == builtin.manifest.id;
++        });
++    atoms.push_back(newer == other_atoms_.end() ? &builtin : &*newer);
++  }
++  for (const LoadedAtom& atom : other_atoms_) {
++    if (!IsOfficial(atom) || !FindBuiltin(atom.manifest.id)) {
++      atoms.push_back(&atom);
++    }
++  }
++  return atoms;
++}
++
 +const AtomService::LoadedAtom* AtomService::Find(const std::string& id) const {
-+  for (const auto* list : {&builtin_atoms_, &other_atoms_}) {
-+    for (const LoadedAtom& atom : *list) {
-+      if (atom.manifest.id == id) {
-+        return &atom;
-+      }
++  for (const LoadedAtom* atom : Atoms()) {
++    if (atom->manifest.id == id) {
++      return atom;
 +    }
 +  }
 +  return nullptr;
++}
++
++const AtomService::LoadedAtom* AtomService::FindBuiltin(
++    const std::string& id) const {
++  const auto it = std::ranges::find_if(builtin_atoms_, [&](const LoadedAtom& atom) {
++    return atom.manifest.id == id;
++  });
++  return it == builtin_atoms_.end() ? nullptr : &*it;
++}
++
++bool AtomService::IsOfficial(const LoadedAtom& atom) const {
++  // Only verified packages are kInstalled, so the key has signed it.
++  return atom.source == Source::kBuiltIn ||
++         (atom.source == Source::kInstalled &&
++          atom.package.publisher_key == official_key_);
++}
++
++bool AtomService::IsOnByDefault(const LoadedAtom& atom) const {
++  if (IsOfficial(atom) && !FindBuiltin(atom.manifest.id)) {
++    return false;
++  }
++  return atom.manifest.enabled_by_default;
 +}
 +
 +bool AtomService::IsEnabled(const LoadedAtom& atom) const {
@@ -2304,7 +2412,7 @@
 +  if (atom.manifest.hidden) {
 +    return true;
 +  }
-+  if (!atom.manifest.enabled_by_default) {
++  if (!IsOnByDefault(atom)) {
 +    return prefs_->GetList(kEnabledAtoms).contains(atom.manifest.id);
 +  }
 +  return !prefs_->GetList(kDisabledAtoms).contains(atom.manifest.id);
@@ -2313,36 +2421,35 @@
 +std::vector<chrome::mojom::ActiveAtomPtr> AtomService::GetActiveAtoms(
 +    bool incognito) const {
 +  std::vector<chrome::mojom::ActiveAtomPtr> result;
-+  for (const auto* list : {&builtin_atoms_, &other_atoms_}) {
-+    for (const LoadedAtom& atom : *list) {
-+      if (!IsEnabled(atom) || (incognito && atom.source != Source::kBuiltIn)) {
-+        continue;
-+      }
-+      auto active = chrome::mojom::ActiveAtom::New();
-+      active->id = atom.manifest.id;
-+      active->name = atom.manifest.name;
-+      active->has_background = !atom.manifest.background.empty();
-+      for (const ScriptEntry& entry : atom.manifest.scripts) {
-+        active->scripts.push_back(chrome::mojom::AtomScript::New(
-+            entry.sites,
-+            entry.world == World::kMain ? chrome::mojom::AtomWorld::kMain
-+                                        : chrome::mojom::AtomWorld::kIsolated,
-+            ToMojo(entry.run_at), entry.all_frames,
-+            atom.package.files.at(entry.file), entry.file));
-+      }
-+      for (const StyleEntry& entry : atom.manifest.styles) {
-+        active->styles.push_back(chrome::mojom::AtomStyle::New(
-+            entry.sites, entry.all_frames, atom.package.files.at(entry.file)));
-+      }
-+      if (atom.manifest.protection != Protection::kNone) {
-+        for (const base::Value& site : prefs_->GetList(privacy::kExemptSites)) {
-+          if (site.is_string()) {
-+            active->paused_sites.push_back(site.GetString());
-+          }
++  for (const LoadedAtom* loaded : Atoms()) {
++    const LoadedAtom& atom = *loaded;
++    if (!IsEnabled(atom) || (incognito && !IsOfficial(atom))) {
++      continue;
++    }
++    auto active = chrome::mojom::ActiveAtom::New();
++    active->id = atom.manifest.id;
++    active->name = atom.manifest.name;
++    active->has_background = !atom.manifest.background.empty();
++    for (const ScriptEntry& entry : atom.manifest.scripts) {
++      active->scripts.push_back(chrome::mojom::AtomScript::New(
++          entry.sites,
++          entry.world == World::kMain ? chrome::mojom::AtomWorld::kMain
++                                      : chrome::mojom::AtomWorld::kIsolated,
++          ToMojo(entry.run_at), entry.all_frames,
++          atom.package.files.at(entry.file), entry.file));
++    }
++    for (const StyleEntry& entry : atom.manifest.styles) {
++      active->styles.push_back(chrome::mojom::AtomStyle::New(
++          entry.sites, entry.all_frames, atom.package.files.at(entry.file)));
++    }
++    if (atom.manifest.protection != Protection::kNone) {
++      for (const base::Value& site : prefs_->GetList(privacy::kExemptSites)) {
++        if (site.is_string()) {
++          active->paused_sites.push_back(site.GetString());
 +        }
 +      }
-+      result.push_back(std::move(active));
 +    }
++    result.push_back(std::move(active));
 +  }
 +  return result;
 +}
@@ -2368,6 +2475,12 @@
 +  }
 +  info.changes_colors = !atom.manifest.theme.empty();
 +  info.has_settings = !atom.manifest.options_page.empty();
++  info.has_icon = !atom.manifest.icon.empty();
++  info.has_banner = !atom.manifest.banner.empty();
++  info.official = IsOfficial(atom);
++  info.removable =
++      atom.source != Source::kBuiltIn &&
++      !(info.official && FindBuiltin(atom.manifest.id));
 +  if (atom.source == Source::kInstalled || atom.source == Source::kUnknown) {
 +    if (atom.package.publisher_key != PublicKey{}) {
 +      info.publisher = FormatFingerprint(atom.package.publisher_key);
@@ -2384,11 +2497,10 @@
 +
 +std::vector<AtomInfo> AtomService::GetAtoms() const {
 +  std::vector<AtomInfo> result;
-+  for (const auto* list : {&builtin_atoms_, &other_atoms_}) {
-+    for (const LoadedAtom& atom : *list) {
-+      if (!atom.manifest.hidden) {
-+        result.push_back(ToInfo(atom));
-+      }
++  for (const LoadedAtom* loaded : Atoms()) {
++    const LoadedAtom& atom = *loaded;
++    if (!atom.manifest.hidden) {
++      result.push_back(ToInfo(atom));
 +    }
 +  }
 +  return result;
@@ -2400,9 +2512,10 @@
 +      atom->source == Source::kUnknown) {
 +    return false;
 +  }
-+  const bool on_list = atom->manifest.enabled_by_default ? !enabled : enabled;
-+  ScopedListPrefUpdate update(
-+      &*prefs_, atom->manifest.enabled_by_default ? kDisabledAtoms : kEnabledAtoms);
++  const bool is_on_by_default = IsOnByDefault(*atom);
++  const bool on_list = is_on_by_default != enabled;
++  ScopedListPrefUpdate update(&*prefs_,
++                              is_on_by_default ? kDisabledAtoms : kEnabledAtoms);
 +  update->EraseValue(base::Value(id));
 +  if (on_list) {
 +    update->Append(id);
@@ -2429,12 +2542,11 @@
 +
 +std::vector<RunningAtom> AtomService::GetRunningAtoms() const {
 +  std::vector<RunningAtom> result;
-+  for (const auto* list : {&builtin_atoms_, &other_atoms_}) {
-+    for (const LoadedAtom& atom : *list) {
-+      if (IsEnabled(atom)) {
-+        result.push_back(RunningAtom{atom.manifest, atom.package.files,
-+                                     atom.source == Source::kBuiltIn});
-+      }
++  for (const LoadedAtom* loaded : Atoms()) {
++    const LoadedAtom& atom = *loaded;
++    if (IsEnabled(atom)) {
++      result.push_back(RunningAtom{atom.manifest, atom.package.files,
++                                   IsOfficial(atom)});
 +    }
 +  }
 +  return result;
@@ -2447,7 +2559,7 @@
 +    return std::nullopt;
 +  }
 +  return RunningAtom{atom->manifest, atom->package.files,
-+                     atom->source == Source::kBuiltIn};
++                     IsOfficial(*atom)};
 +}
 +
 +void AtomService::SetDownloadPathDecider(DownloadPathDecider decider) {
@@ -2484,6 +2596,69 @@
 +                     base::FilePath()));
 +}
 +
++void AtomService::InspectOfficial(std::string contents,
++                                  const std::string& id,
++                                  const std::string& version,
++                                  InspectCallback callback) {
++  auto check = base::BindOnce(
++      [](base::WeakPtr<AtomService> service, std::string id, std::string version,
++         InspectCallback callback, base::expected<PendingAtom, std::string> pending) {
++        if (service && pending.has_value() &&
++            (!pending->info.official || pending->info.id != id ||
++             pending->info.version != version)) {
++          service->Discard(pending->token);
++          pending = base::unexpected("The download isn't the Atom that it should be.");
++        }
++        std::move(callback).Run(std::move(pending));
++      },
++      weak_factory_.GetWeakPtr(), id, version, std::move(callback));
++  file_task_runner_->PostTaskAndReplyWithResult(
++      FROM_HERE, base::BindOnce(&ReadPackageContents, std::move(contents)),
++      base::BindOnce(&AtomService::OnInspected, weak_factory_.GetWeakPtr(),
++                     std::move(check), Approval::Kind::kPackage,
++                     base::FilePath()));
++}
++
++std::set<std::string> AtomService::GetWantedAtoms() const {
++  std::set<std::string> ids;
++  for (const LoadedAtom& builtin : builtin_atoms_) {
++    if (const LoadedAtom* atom = Find(builtin.manifest.id);
++        atom && IsEnabled(*atom)) {
++      ids.insert(builtin.manifest.id);
++    }
++  }
++  for (const base::Value& id : prefs_->GetList(kEnabledAtoms)) {
++    if (id.is_string() && IsOfficialOrAbsent(id.GetString())) {
++      ids.insert(id.GetString());
++    }
++  }
++  return ids;
++}
++
++std::string AtomService::GetVersion(const std::string& id) const {
++  const LoadedAtom* atom = Find(id);
++  return atom && atom->problem.empty() ? atom->manifest.version : std::string();
++}
++
++bool AtomService::IsAbsent(const std::string& id) const {
++  return !Find(id);
++}
++
++bool AtomService::IsOfficialOrAbsent(const std::string& id) const {
++  const LoadedAtom* atom = Find(id);
++  return !atom || IsOfficial(*atom) || atom->source == Source::kUnknown;
++}
++
++std::string AtomService::GetImage(const std::string& id, bool banner) const {
++  const LoadedAtom* atom = Find(id);
++  if (!atom || !atom->problem.empty()) {
++    return std::string();
++  }
++  const auto file = atom->package.files.find(banner ? atom->manifest.banner
++                                                    : atom->manifest.icon);
++  return file == atom->package.files.end() ? std::string() : file->second;
++}
++
 +void AtomService::InspectFolder(const base::FilePath& folder,
 +                                InspectCallback callback) {
 +  if (!IsDeveloperModeOn()) {
@@ -2518,7 +2693,11 @@
 +    return;
 +  }
 +  const AtomPackage& package = file->package;
-+  auto manifest = ParseManifest(package.manifest_json, Trust::kThirdParty);
++  // The signature is checked below.
++  const bool is_official = kind == Approval::Kind::kPackage &&
++                           package.publisher_key == official_key_;
++  auto manifest = ParseManifest(
++      package.manifest_json, is_official ? Trust::kOfficial : Trust::kThirdParty);
 +  if (!manifest.has_value()) {
 +    std::move(callback).Run(base::unexpected(manifest.error()));
 +    return;
@@ -2535,18 +2714,29 @@
 +  }
 +  PendingAtom pending;
 +  if (const LoadedAtom* existing = Find(manifest->id)) {
-+    if (existing->source == Source::kBuiltIn) {
++    if (existing->source == Source::kBuiltIn && !is_official) {
 +      std::move(callback).Run(base::unexpected("An Atom of Oxygen has this id."));
 +      return;
 +    }
-+    if (existing->source == Source::kInstalled && existing->problem.empty()) {
-+      if (kind != Approval::Kind::kPackage ||
-+          existing->package.publisher_key != package.publisher_key) {
++    if ((existing->source == Source::kInstalled ||
++         existing->source == Source::kBuiltIn) &&
++        existing->problem.empty()) {
++      if (existing->source == Source::kInstalled &&
++          (kind != Approval::Kind::kPackage ||
++           existing->package.publisher_key != package.publisher_key)) {
 +        std::move(callback).Run(base::unexpected(
 +            "Another publisher's Atom has this id. Remove it first."));
 +        return;
 +      }
++      // An old version may have a mistake that was fixed since.
++      if (is_official && !IsNewerVersion(manifest->version,
++                                         existing->manifest.version)) {
++        std::move(callback).Run(
++            base::unexpected("You have this version or a newer one already."));
++        return;
++      }
 +      pending.replaces_version = existing->manifest.version;
++      pending.asks_for_more = AsksForMore(existing->manifest, *manifest);
 +    }
 +  }
 +
@@ -2590,8 +2780,11 @@
 +      return;
 +    }
 +    service->approvals_->Set(approval);
-+    ScopedListPrefUpdate(&*service->prefs_, kDisabledAtoms)
-+        ->EraseValue(base::Value(approval.id));
++    // Official Atoms stay on or off when they are updated.
++    if (approval.publisher_key != service->official_key_) {
++      ScopedListPrefUpdate(&*service->prefs_, kDisabledAtoms)
++          ->EraseValue(base::Value(approval.id));
++    }
 +    service->LoadFromDisk(base::BindOnce(std::move(callback), std::string()));
 +  };
 +  if (pending.approval.kind == Approval::Kind::kFolder) {
@@ -2619,6 +2812,13 @@
 +  }
 +  if (approvals_) {
 +    approvals_->Remove(id);
++  }
++  ScopedListPrefUpdate(&*prefs_, kEnabledAtoms)->EraseValue(base::Value(id));
++  // The change of the pref may have moved the Atoms.
++  atom = Find(id);
++  if (!atom) {
++    std::move(callback).Run();
++    return;
 +  }
 +  if (atom->source == Source::kDeveloper) {
 +    LoadFromDisk(std::move(callback));
@@ -2784,7 +2984,7 @@
 +}  // namespace oxygen::atoms
 --- /dev/null
 +++ b/chrome/browser/oxygen/atoms/atom_prefs.h
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,40 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2811,6 +3011,10 @@
 +inline constexpr char kPickedPrograms[] = "oxygen.atoms.picked_programs";
 +// What Atoms with the "storage" permission keep: {id: {key: json}}.
 +inline constexpr char kAtomStorage[] = "oxygen.atoms.storage";
++// The signed catalog of official Atoms as last downloaded. See atom_updater.h.
++inline constexpr char kCatalog[] = "oxygen.atoms.catalog";
++inline constexpr char kLastUpdateCheck[] = "oxygen.atoms.last_update_check";
++inline constexpr char kAutomaticUpdates[] = "oxygen.atoms.automatic_updates";
 +// Whether unsigned Atoms can be loaded from folders, with a MAC.
 +inline constexpr char kDeveloperMode[] = "oxygen.atoms.developer_mode";
 +// The key for the MACs, encrypted for this Windows account.
@@ -2823,7 +3027,7 @@
 +#endif  // CHROME_BROWSER_OXYGEN_ATOMS_ATOM_PREFS_H_
 --- /dev/null
 +++ b/chrome/browser/oxygen/atoms/atom_prefs.cc
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,26 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2840,6 +3044,9 @@
 +  registry->RegisterListPref(kDisabledAtoms);
 +  registry->RegisterDictionaryPref(kApprovals);
 +  registry->RegisterListPref(kEnabledAtoms);
++  registry->RegisterStringPref(kCatalog, std::string());
++  registry->RegisterTimePref(kLastUpdateCheck, base::Time());
++  registry->RegisterBooleanPref(kAutomaticUpdates, true);
 +  registry->RegisterDictionaryPref(kAtomStorage);
 +  registry->RegisterDictionaryPref(kPickedPrograms);
 +  registry->RegisterDictionaryPref(kDeveloperMode);
@@ -4389,7 +4596,7 @@
 +}  // namespace oxygen::atoms
 --- /dev/null
 +++ b/chrome/browser/oxygen/atoms/atom_files.h
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,55 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -4424,6 +4631,9 @@
 +base::expected<PackageFile, std::string> ReadPackageFile(
 +    const base::FilePath& path);
 +
++// The same for a file that was downloaded.
++base::expected<PackageFile, std::string> ReadPackageContents(std::string contents);
++
 +// Reads an unsigned Atom from a folder with an atom.json, for developer mode.
 +// Only the files that the manifest names are read.
 +base::expected<AtomPackage, std::string> ReadFolder(const base::FilePath& folder);
@@ -4444,7 +4654,7 @@
 +#endif  // CHROME_BROWSER_OXYGEN_ATOMS_ATOM_FILES_H_
 --- /dev/null
 +++ b/chrome/browser/oxygen/atoms/atom_files.cc
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,107 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -4481,6 +4691,12 @@
 +  if (!base::ReadFileToStringWithMaxSize(path, &file.contents, kMaxPackageSize)) {
 +    return base::unexpected("The file can't be read, or is larger than 8 MB.");
 +  }
++  return ReadPackageContents(std::move(file.contents));
++}
++
++base::expected<PackageFile, std::string> ReadPackageContents(std::string contents) {
++  PackageFile file;
++  file.contents = std::move(contents);
 +  ASSIGN_OR_RETURN(file.package, ParsePackage(file.contents));
 +  return file;
 +}
@@ -4548,7 +4764,7 @@
 +}  // namespace oxygen::atoms
 --- /dev/null
 +++ b/chrome/browser/ui/webui/oxygen_atoms/BUILD.gn
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,67 @@
 +# Copyright 2026 The Oxygen Browser Authors
 +# Use of this source code is governed by a BSD-style license that can be
 +# found in the LICENSE file.
@@ -4603,6 +4819,10 @@
 +    "//components/tabs:public",
 +    "//components/zoom",
 +    "//crypto",
++    "//services/data_decoder/public/cpp",
++    "//skia",
++    "//ui/gfx",
++    "//ui/gfx/codec",
 +    "//third_party/blink/public/common",
 +    "//chrome/browser/profiles:profile",
 +    "//chrome/browser/resources/oxygen_atoms:resources",
@@ -4614,7 +4834,7 @@
 +}
 --- /dev/null
 +++ b/chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms.mojom
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,81 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -4643,6 +4863,16 @@
 +  // What it may do beyond pages, in words for the user.
 +  array<string> permissions;
 +  bool has_settings;
++  // Made by Oxygen.
++  bool official;
++  bool removable;
++  // Not on this PC yet. Switching it on downloads it.
++  bool available;
++  // Whether chrome://atoms/image/<id>/icon.png and banner.png exist.
++  bool has_icon;
++  bool has_banner;
++  // The version of an update that asks for more and waits for the user, or empty.
++  string waiting_update;
 +  string publisher;
 +  string folder;
 +  string problem;
@@ -4651,6 +4881,7 @@
 +struct State {
 +  array<Atom> atoms;
 +  bool developer_mode;
++  bool automatic_updates;
 +};
 +
 +interface PageHandlerFactory {
@@ -4660,7 +4891,14 @@
 +
 +interface PageHandler {
 +  GetState() => (State state);
-+  SetEnabled(string id, bool enabled);
++  // Downloads an official Atom if needed. Answers with what went wrong, or an
++  // empty string.
++  SetEnabled(string id, bool enabled) => (string message);
++  // Shows what the waiting update of an Atom asks for and installs it if the
++  // user allows that. Answers with what happened.
++  ApproveUpdate(string id) => (string message);
++  CheckForUpdates() => (string message);
++  SetAutomaticUpdates(bool on);
 +  // Lets the user pick an .oxatom file, shows what it can do and asks whether
 +  // to allow it. Answers with what happened, for the page to show.
 +  InstallFromFile() => (string message);
@@ -4732,23 +4970,93 @@
 +#endif  // CHROME_BROWSER_UI_WEBUI_OXYGEN_ATOMS_OXYGEN_ATOMS_UI_H_
 --- /dev/null
 +++ b/chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms_ui.cc
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,120 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms_ui.h"
 +
++#include <optional>
++#include <string>
++#include <string_view>
 +#include <utility>
++#include <vector>
 +
++#include "base/containers/span.h"
++#include "base/functional/bind.h"
++#include "base/memory/ref_counted_memory.h"
++#include "base/strings/string_split.h"
++#include "chrome/browser/oxygen/atoms/atom_updater.h"
 +#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/webui/oxygen_atoms/atom_host_manager.h"
 +#include "chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms_page_handler.h"
 +#include "chrome/grit/oxygen_atoms_resources.h"
 +#include "chrome/grit/oxygen_atoms_resources_map.h"
 +#include "content/public/browser/web_ui.h"
 +#include "content/public/browser/web_ui_data_source.h"
 +#include "content/public/common/url_constants.h"
++#include "services/data_decoder/public/cpp/decode_image.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "ui/gfx/codec/png_codec.h"
++#include "ui/gfx/geometry/size.h"
 +#include "ui/webui/webui_util.h"
++
++namespace {
++
++constexpr std::string_view kImagePrefix = "image/";
++constexpr uint64_t kMaxDecodedSize = 16 * 1024 * 1024;
++
++// Serves image/<id>/icon.png and image/<id>/banner.png. Pictures come with Atoms
++// of anybody, and this page may do a lot, so it only gets what a process
++// without any rights made of them.
++void ServeImage(base::WeakPtr<Profile> profile,
++                const std::string& path,
++                content::WebUIDataSource::GotDataCallback callback) {
++  const std::vector<std::string> parts = base::SplitString(
++      path.substr(0, path.find('?')), "/", base::KEEP_WHITESPACE,
++      base::SPLIT_WANT_ALL);
++  auto* manager = profile ? oxygen::atoms::AtomHostManager::GetForProfile(
++                                profile.get())
++                          : nullptr;
++  if (parts.size() != 3 || !manager || !manager->updater()) {
++    std::move(callback).Run(nullptr);
++    return;
++  }
++  const bool is_banner = parts[2] == "banner.png";
++  manager->updater()->GetImage(
++      parts[1],
++      is_banner ? oxygen::atoms::AtomUpdater::Image::kBanner
++                : oxygen::atoms::AtomUpdater::Image::kIcon,
++      base::BindOnce(
++          [](content::WebUIDataSource::GotDataCallback callback,
++             std::string data) {
++            if (data.empty()) {
++              std::move(callback).Run(nullptr);
++              return;
++            }
++            data_decoder::DecodeImageIsolated(
++                base::as_byte_span(data), data_decoder::mojom::ImageCodec::kDefault,
++                /*shrink_to_fit=*/true, kMaxDecodedSize, gfx::Size(),
++                base::BindOnce(
++                    [](content::WebUIDataSource::GotDataCallback callback,
++                       const SkBitmap& bitmap) {
++                      std::optional<std::vector<uint8_t>> png =
++                          bitmap.drawsNothing()
++                              ? std::nullopt
++                              : gfx::PNGCodec::FastEncodeBGRASkBitmap(
++                                    bitmap, /*discard_transparency=*/false);
++                      std::move(callback).Run(
++                          png ? base::MakeRefCounted<base::RefCountedBytes>(
++                                    *std::move(png))
++                              : nullptr);
++                    },
++                    std::move(callback)));
++          },
++          std::move(callback)));
++}
++
++}  // namespace
 +
 +OxygenAtomsUIConfig::OxygenAtomsUIConfig()
 +    : DefaultWebUIConfig(content::kChromeUIScheme, kChromeUIOxygenAtomsHost) {}
@@ -4759,6 +5067,12 @@
 +      Profile::FromWebUI(web_ui), kChromeUIOxygenAtomsHost);
 +  webui::SetupWebUIDataSource(source, kOxygenAtomsResources,
 +                              IDR_OXYGEN_ATOMS_OXYGEN_ATOMS_HTML);
++  source->SetRequestFilter(
++      base::BindRepeating([](const std::string& path) {
++        return path.starts_with(kImagePrefix);
++      }),
++      base::BindRepeating(&ServeImage,
++                          Profile::FromWebUI(web_ui)->GetWeakPtr()));
 +}
 +
 +OxygenAtomsUI::~OxygenAtomsUI() = default;
@@ -4779,7 +5093,7 @@
 +}
 --- /dev/null
 +++ b/chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms_page_handler.h
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,80 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -4795,6 +5109,7 @@
 +#include "base/memory/weak_ptr.h"
 +#include "base/types/expected.h"
 +#include "chrome/browser/oxygen/atoms/atom_service.h"
++#include "chrome/browser/oxygen/atoms/atom_updater.h"
 +#include "chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms.mojom.h"
 +#include "mojo/public/cpp/bindings/pending_receiver.h"
 +#include "mojo/public/cpp/bindings/pending_remote.h"
@@ -4819,7 +5134,12 @@
 +
 +  // oxygen_atoms::mojom::PageHandler:
 +  void GetState(GetStateCallback callback) override;
-+  void SetEnabled(const std::string& id, bool enabled) override;
++  void SetEnabled(const std::string& id,
++                  bool enabled,
++                  SetEnabledCallback callback) override;
++  void ApproveUpdate(const std::string& id, ApproveUpdateCallback callback) override;
++  void CheckForUpdates(CheckForUpdatesCallback callback) override;
++  void SetAutomaticUpdates(bool on) override;
 +  void InstallFromFile(InstallFromFileCallback callback) override;
 +  void LoadFolder(LoadFolderCallback callback) override;
 +  void Remove(const std::string& id, RemoveCallback callback) override;
@@ -4841,7 +5161,10 @@
 +
 +  const raw_ptr<content::WebUI> web_ui_;
 +  const raw_ptr<oxygen::atoms::AtomService> service_;
++  // Null in guest windows, which have no official downloads.
++  const raw_ptr<oxygen::atoms::AtomUpdater> updater_;
 +  base::CallbackListSubscription subscription_;
++  base::CallbackListSubscription updater_subscription_;
 +  scoped_refptr<ui::SelectFileDialog> select_file_dialog_;
 +  ui::SelectFileDialog::Type dialog_type_ = ui::SelectFileDialog::SELECT_NONE;
 +  base::OnceCallback<void(const std::string&)> pending_callback_;
@@ -4853,7 +5176,7 @@
 +#endif  // CHROME_BROWSER_UI_WEBUI_OXYGEN_ATOMS_OXYGEN_ATOMS_PAGE_HANDLER_H_
 --- /dev/null
 +++ b/chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms_page_handler.cc
-@@ -0,0 +1,305 @@
+@@ -0,0 +1,416 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -4868,11 +5191,13 @@
 +#include "base/strings/strcat.h"
 +#include "base/strings/string_util.h"
 +#include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/oxygen/atoms/atom_prefs.h"
 +#include "chrome/browser/oxygen/atoms/atom_service_factory.h"
 +#include "chrome/browser/profiles/profile.h"
 +#include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
 +#include "chrome/browser/ui/simple_message_box.h"
 +#include "chrome/browser/ui/webui/oxygen_atoms/atom_host_manager.h"
++#include "components/prefs/pref_service.h"
 +#include "content/public/browser/web_contents.h"
 +#include "content/public/browser/web_ui.h"
 +#include "ui/shell_dialogs/selected_file_info.h"
@@ -4880,6 +5205,7 @@
 +namespace {
 +
 +using oxygen::atoms::AtomInfo;
++using oxygen::atoms::CatalogEntry;
 +using oxygen::atoms::PendingAtom;
 +using oxygen::atoms::Source;
 +
@@ -4896,11 +5222,35 @@
 +  }
 +}
 +
-+oxygen_atoms::mojom::AtomPtr ToMojo(const AtomInfo& info) {
++// `listed` is the Atom in the catalog, if it is there.
++oxygen_atoms::mojom::AtomPtr ToMojo(const AtomInfo& info,
++                                    const CatalogEntry* listed,
++                                    const std::string& waiting_update) {
 +  return oxygen_atoms::mojom::Atom::New(
 +      info.id, info.name, info.version, info.description, ToMojo(info.source),
 +      info.enabled, info.runs_on_all_sites, info.uses_main_world, info.sites,
-+      info.permissions, info.enabled && info.has_settings, info.publisher, base::WideToUTF8(info.folder.value()), info.problem);
++      info.permissions, info.enabled && info.has_settings, info.official,
++      info.removable, /*available=*/false,
++      info.has_icon || (info.official && listed && !listed->icon.name.empty()),
++      info.has_banner || (info.official && listed && !listed->banner.name.empty()),
++      waiting_update, info.official ? std::string() : info.publisher, base::WideToUTF8(info.folder.value()), info.problem);
++}
++
++oxygen_atoms::mojom::AtomPtr ToMojo(const CatalogEntry& entry) {
++  auto atom = oxygen_atoms::mojom::Atom::New();
++  atom->id = entry.id;
++  atom->name = entry.name;
++  atom->version = entry.version;
++  atom->description = entry.description;
++  atom->source = oxygen_atoms::mojom::Source::kInstalled;
++  for (oxygen::atoms::Permission permission : entry.permissions) {
++    atom->permissions.emplace_back(oxygen::atoms::DescribePermission(permission));
++  }
++  atom->official = true;
++  atom->available = true;
++  atom->has_icon = !entry.icon.name.empty();
++  atom->has_banner = !entry.banner.name.empty();
++  return atom;
 +}
 +
 +// What the dialog says about an Atom before the user allows it. Written for
@@ -4947,7 +5297,9 @@
 +    }
 +    base::StrAppend(&text, {"\n"});
 +  }
-+  if (info.source == Source::kDeveloper) {
++  if (info.official) {
++    base::StrAppend(&text, {"It is an official Atom of Oxygen.\n"});
++  } else if (info.source == Source::kDeveloper) {
 +    base::StrAppend(&text, {"It is not signed. It comes from the folder ",
 +                            base::WideToUTF8(info.folder.value()), ".\n"});
 +  } else {
@@ -4959,6 +5311,12 @@
 +  return base::UTF8ToUTF16(text);
 +}
 +
++oxygen::atoms::AtomUpdater* GetUpdater(content::WebUI* web_ui) {
++  auto* manager =
++      oxygen::atoms::AtomHostManager::GetForProfile(Profile::FromWebUI(web_ui));
++  return manager ? manager->updater() : nullptr;
++}
++
 +}  // namespace
 +
 +OxygenAtomsPageHandler::OxygenAtomsPageHandler(
@@ -4968,13 +5326,19 @@
 +    : web_ui_(web_ui),
 +      service_(oxygen::atoms::AtomServiceFactory::GetForProfile(
 +          Profile::FromWebUI(web_ui)->GetOriginalProfile())),
++      updater_(GetUpdater(web_ui)),
 +      receiver_(this, std::move(receiver)),
 +      page_(std::move(page)) {
-+  subscription_ = service_->AddObserver(base::BindRepeating(
++  const auto update = base::BindRepeating(
 +      [](OxygenAtomsPageHandler* handler) {
 +        handler->page_->StateChanged(handler->BuildState());
 +      },
-+      base::Unretained(this)));
++      base::Unretained(this));
++  subscription_ = service_->AddObserver(update);
++  if (updater_) {
++    updater_subscription_ = updater_->AddObserver(update);
++    updater_->RefreshCatalog();
++  }
 +}
 +
 +OxygenAtomsPageHandler::~OxygenAtomsPageHandler() {
@@ -4986,7 +5350,22 @@
 +oxygen_atoms::mojom::StatePtr OxygenAtomsPageHandler::BuildState() const {
 +  auto state = oxygen_atoms::mojom::State::New();
 +  for (const AtomInfo& info : service_->GetAtoms()) {
-+    state->atoms.push_back(ToMojo(info));
++    const CatalogEntry* listed = nullptr;
++    if (updater_) {
++      const auto it = updater_->catalog().atoms.find(info.id);
++      listed = it == updater_->catalog().atoms.end() ? nullptr : &it->second;
++    }
++    state->atoms.push_back(ToMojo(
++        info, listed, updater_ ? updater_->GetWaitingUpdate(info.id) : ""));
++  }
++  if (updater_) {
++    for (const auto& [id, entry] : updater_->catalog().atoms) {
++      if (service_->IsAbsent(id)) {
++        state->atoms.push_back(ToMojo(entry));
++      }
++    }
++    state->automatic_updates = Profile::FromWebUI(web_ui_)->GetPrefs()->GetBoolean(
++        oxygen::atoms::kAutomaticUpdates);
 +  }
 +  state->developer_mode = service_->IsDeveloperModeOn();
 +  return state;
@@ -5000,8 +5379,53 @@
 +  std::move(callback).Run(BuildState());
 +}
 +
-+void OxygenAtomsPageHandler::SetEnabled(const std::string& id, bool enabled) {
-+  service_->SetEnabled(id, enabled);
++void OxygenAtomsPageHandler::SetEnabled(const std::string& id,
++                                        bool enabled,
++                                        SetEnabledCallback callback) {
++  if (!service_->IsAbsent(id) || !enabled || !updater_) {
++    service_->SetEnabled(id, enabled);
++    std::move(callback).Run("");
++    return;
++  }
++  updater_->Install(
++      id, base::BindOnce(
++              [](base::WeakPtr<OxygenAtomsPageHandler> handler, std::string id,
++                 SetEnabledCallback callback, std::string error) {
++                if (handler && error.empty()) {
++                  handler->service_->SetEnabled(id, true);
++                }
++                std::move(callback).Run(error);
++              },
++              weak_factory_.GetWeakPtr(), id, std::move(callback)));
++}
++
++void OxygenAtomsPageHandler::ApproveUpdate(const std::string& id,
++                                           ApproveUpdateCallback callback) {
++  if (pending_callback_ || !updater_) {
++    std::move(callback).Run("");
++    return;
++  }
++  pending_callback_ = std::move(callback);
++  updater_->InspectUpdate(id, base::BindOnce(&OxygenAtomsPageHandler::OnInspected,
++                                             weak_factory_.GetWeakPtr()));
++}
++
++void OxygenAtomsPageHandler::CheckForUpdates(CheckForUpdatesCallback callback) {
++  if (!updater_) {
++    std::move(callback).Run("");
++    return;
++  }
++  updater_->CheckNow(base::BindOnce(
++      [](CheckForUpdatesCallback callback, std::string error) {
++        std::move(callback).Run(error.empty() ? "The Atoms are up to date."
++                                              : error);
++      },
++      std::move(callback)));
++}
++
++void OxygenAtomsPageHandler::SetAutomaticUpdates(bool on) {
++  Profile::FromWebUI(web_ui_)->GetOriginalProfile()->GetPrefs()->SetBoolean(
++      oxygen::atoms::kAutomaticUpdates, on);
 +}
 +
 +void OxygenAtomsPageHandler::InstallFromFile(InstallFromFileCallback callback) {
@@ -5069,7 +5493,8 @@
 +      DescribeForApproval(*pending),
 +      base::BindOnce(
 +          [](base::WeakPtr<OxygenAtomsPageHandler> handler, std::string token,
-+             std::string name, chrome::MessageBoxResult result) {
++             std::string id, std::string name, bool is_update,
++             chrome::MessageBoxResult result) {
 +            if (!handler) {
 +              return;
 +            }
@@ -5081,16 +5506,21 @@
 +            handler->service_->Approve(
 +                token, base::BindOnce(
 +                           [](base::WeakPtr<OxygenAtomsPageHandler> handler,
-+                              std::string name, std::string error) {
++                              std::string id, std::string name, bool is_update,
++                              std::string error) {
 +                             if (handler) {
++                               if (error.empty() && !is_update) {
++                                 handler->service_->SetEnabled(id, true);
++                               }
 +                               handler->Finish(error.empty()
 +                                                   ? name + " is installed."
 +                                                   : error);
 +                             }
 +                           },
-+                           handler, name));
++                           handler, id, name, is_update));
 +          },
-+          weak_factory_.GetWeakPtr(), pending->token, pending->info.name));
++          weak_factory_.GetWeakPtr(), pending->token, pending->info.id,
++          pending->info.name, pending->replaces_version.has_value()));
 +}
 +
 +void OxygenAtomsPageHandler::Finish(const std::string& message) {
@@ -5104,13 +5534,17 @@
 +  // What it kept goes once it stopped. Atoms of Oxygen can't be removed.
 +  const bool removable = std::ranges::any_of(
 +      service_->GetAtoms(), [&](const AtomInfo& info) {
-+        return info.id == id && info.source != Source::kBuiltIn;
++        return info.id == id && info.removable;
 +      });
++  if (!removable) {
++    std::move(callback).Run();
++    return;
++  }
 +  service_->Remove(
 +      id, base::BindOnce(
 +              [](base::WeakPtr<OxygenAtomsPageHandler> handler, std::string id,
-+                 bool removable, RemoveCallback callback) {
-+                if (handler && removable) {
++                 RemoveCallback callback) {
++                if (handler) {
 +                  if (auto* manager = oxygen::atoms::AtomHostManager::GetForProfile(
 +                          Profile::FromWebUI(handler->web_ui_))) {
 +                    manager->DeleteAtomData(id);
@@ -5118,7 +5552,7 @@
 +                }
 +                std::move(callback).Run();
 +              },
-+              weak_factory_.GetWeakPtr(), id, removable, std::move(callback)));
++              weak_factory_.GetWeakPtr(), id, std::move(callback)));
 +}
 +
 +void OxygenAtomsPageHandler::OpenSettings(const std::string& id) {
@@ -5185,7 +5619,7 @@
 +}
 --- /dev/null
 +++ b/chrome/browser/resources/oxygen_atoms/oxygen_atoms.html
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,177 @@
 +<!doctype html>
 +<html dir="ltr" lang="en">
 +  <head>
@@ -5200,6 +5634,7 @@
 +        --ox-hairline: rgba(18, 32, 52, 0.1);
 +        --ox-accent: #35627F;
 +        --ox-accent-ink: #FFFFFF;
++        --ox-chip: rgba(18, 32, 52, 0.07);
 +        --ox-warn: #9A5B00;
 +        --ox-bad: #A3302A;
 +        --ox-track-off: rgba(18, 32, 52, 0.22);
@@ -5219,6 +5654,7 @@
 +          --ox-hairline: rgba(220, 236, 252, 0.1);
 +          --ox-accent: #CFE3F4;
 +          --ox-accent-ink: #10141B;
++          --ox-chip: rgba(220, 236, 252, 0.09);
 +          --ox-warn: #E8B35A;
 +          --ox-bad: #F08A80;
 +          --ox-track-off: rgba(220, 236, 252, 0.22);
@@ -5226,71 +5662,133 @@
 +      }
 +      * { box-sizing: border-box; }
 +      [hidden] { display: none !important; }
-+      body { margin: 0 auto; max-width: 720px; padding: 40px 24px; }
-+      h1 { font-size: 26px; font-weight: 650; margin: 0 0 4px; }
-+      h2 { font-size: 13px; font-weight: 600; letter-spacing: 0.04em; margin: 28px 0 8px;
-+           color: var(--ox-ink-2); text-transform: uppercase; }
-+      p { margin: 0; }
-+      .intro { color: var(--ox-ink-2); margin-bottom: 20px; }
-+      .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
++      body { margin: 0 auto; max-width: 1120px; padding: 40px 28px 80px; }
++      h1, h2, h3, p, ul { margin: 0; }
++      h1 { font-size: 28px; font-weight: 650; letter-spacing: -0.01em; }
++      h2 { font-size: 17px; font-weight: 600; margin: 36px 0 14px; }
++      .muted { color: var(--ox-ink-2); }
++
++      header { align-items: end; display: flex; flex-wrap: wrap; gap: 16px 32px; justify-content: space-between; }
++      header p { max-width: 560px; margin-top: 4px; }
++      .actions { display: flex; flex-wrap: wrap; gap: 10px; }
++      #message { min-height: 1.45em; margin-top: 14px; }
++
 +      button { font: inherit; color: inherit; cursor: pointer; }
++      button:disabled { cursor: default; opacity: 0.6; }
 +      button.primary, button.secondary {
-+        border-radius: 999px; padding: 7px 16px; font-weight: 600;
++        border: 1px solid transparent; border-radius: 999px; font-weight: 600; padding: 6px 16px;
 +      }
-+      button.primary { background: var(--ox-accent); border: 0; color: var(--ox-accent-ink); }
-+      button.secondary { background: none; border: 1px solid var(--ox-hairline); }
-+      button.link { background: none; border: 0; color: var(--ox-accent); padding: 0; font-weight: 600; }
++      button.primary { background: var(--ox-accent); color: var(--ox-accent-ink); }
++      button.secondary { background: none; border-color: var(--ox-hairline); }
++      button.link { background: none; border: 0; color: var(--ox-accent); font-weight: 600; padding: 0; }
++      button.link.quiet { color: var(--ox-ink-2); font-weight: 500; }
 +      :focus-visible { outline: 2px solid var(--ox-accent); outline-offset: 2px; }
-+      #message { color: var(--ox-ink-2); min-height: 1.45em; margin-top: 10px; }
-+      .card { background: var(--ox-card); border: 1px solid var(--ox-hairline);
-+              border-radius: 14px; padding: 16px; display: flex; gap: 16px; margin-bottom: 10px; }
-+      .card > .text { flex: 1; min-width: 0; }
-+      .name { font-weight: 600; font-size: 15px; }
-+      .version { color: var(--ox-ink-2); font-weight: 400; margin-inline-start: 6px; }
-+      .detail { color: var(--ox-ink-2); font-size: 13px; margin-top: 2px; overflow-wrap: anywhere; }
-+      ul.detail { margin-bottom: 0; padding-inline-start: 18px; }
-+      .warning { color: var(--ox-warn); font-size: 13px; margin-top: 4px; }
-+      .problem { color: var(--ox-bad); font-size: 13px; margin-top: 4px; }
-+      .card .links { display: flex; gap: 16px; margin-top: 8px; }
-+      .switch { flex-shrink: 0; width: 38px; height: 22px; padding: 3px; border: 0;
-+                border-radius: 999px; background: var(--ox-track-off); }
-+      .switch::after { content: ''; display: block; width: 16px; height: 16px; border-radius: 50%;
-+                       background: #FFF; transition: transform 160ms; }
++
++      .list { display: grid; gap: 18px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
++      .atom {
++        background: var(--ox-card);
++        border: 1px solid var(--ox-hairline);
++        border-radius: 18px;
++        display: flex;
++        flex-direction: column;
++        overflow: hidden;
++      }
++      .banner {
++        aspect-ratio: 960 / 400;
++        background: linear-gradient(120deg, var(--ox-chip), var(--ox-hairline));
++      }
++      .banner img { display: block; height: 100%; object-fit: cover; width: 100%; }
++      .off .banner img { filter: saturate(0.55); opacity: 0.75; }
++      .body { display: flex; flex: 1; flex-direction: column; padding: 0 18px 16px; }
++      .top { align-items: end; display: flex; justify-content: space-between; margin-top: -30px; }
++      .icon {
++        background: var(--ox-card);
++        border: 3px solid var(--ox-card);
++        border-radius: 17px;
++        box-shadow: 0 1px 4px rgba(10, 20, 35, 0.18);
++        display: grid;
++        font-size: 26px;
++        font-weight: 650;
++        height: 64px;
++        overflow: hidden;
++        place-items: center;
++        position: relative;
++        width: 64px;
++      }
++      .icon img { border-radius: 14px; height: 100%; inset: 0; position: absolute; width: 100%; }
++      .control { height: 30px; display: flex; align-items: center; }
++      .atom h3 { font-size: 16px; font-weight: 600; margin-top: 10px; overflow-wrap: anywhere; }
++      .by { color: var(--ox-ink-2); font-size: 12.5px; overflow-wrap: anywhere; }
++      .about { margin-top: 8px; }
++      .note { color: var(--ox-ink-2); font-size: 13px; margin-top: 8px; overflow-wrap: anywhere; }
++      .note.warning { color: var(--ox-warn); }
++      .note.problem { color: var(--ox-bad); }
++      details { font-size: 13px; margin-top: 10px; }
++      summary { color: var(--ox-ink-2); cursor: pointer; width: fit-content; }
++      details ul { color: var(--ox-ink-2); padding: 6px 0 0 18px; }
++      .links { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: auto; padding-top: 14px; }
++
++      .switch { background: var(--ox-track-off); border: 0; border-radius: 999px; flex-shrink: 0;
++                height: 24px; padding: 3px; width: 42px; }
++      .switch::after { background: #FFF; border-radius: 50%; content: ''; display: block; height: 18px;
++                       transition: transform 160ms; width: 18px; }
 +      .switch[aria-checked="true"] { background: var(--ox-accent); }
-+      .switch[aria-checked="true"]::after { transform: translateX(16px); background: var(--ox-accent-ink); }
-+      .switch:disabled { opacity: 0.4; cursor: default; }
-+      .developer { border-top: 1px solid var(--ox-hairline); margin-top: 32px; padding-top: 20px; }
-+      .banner { border: 1px solid var(--ox-warn); color: var(--ox-warn); border-radius: 12px;
-+                padding: 10px 14px; margin-bottom: 16px; }
++      .switch[aria-checked="true"]::after { background: var(--ox-accent-ink); transform: translateX(18px); }
++
++      .options { background: var(--ox-card); border: 1px solid var(--ox-hairline); border-radius: 18px; padding: 4px 18px; }
++      .option { align-items: center; display: flex; gap: 16px; padding: 14px 0; }
++      .option + .option { border-top: 1px solid var(--ox-hairline); }
++      .option > div { flex: 1; }
++      .option b { font-weight: 600; }
++      .notice { border: 1px solid var(--ox-warn); border-radius: 12px; color: var(--ox-warn); margin-top: 16px; padding: 10px 14px; }
++      @media (prefers-reduced-motion: reduce) { .switch::after { transition: none; } }
 +    </style>
 +  </head>
 +  <body>
-+    <h1>Atoms</h1>
-+    <p class="intro">Atoms add features to Oxygen. Those of Oxygen are checked on
-+      every start. Others only run once you allow them, and stop if they change.</p>
-+    <div id="developerBanner" class="banner" hidden>Developer mode is on: unsigned
++    <header>
++      <div>
++        <h1>Atoms</h1>
++        <p class="muted">Add what you need to Oxygen. Every Atom is signed, limited to
++          what you see on its card, and checked on each start.</p>
++      </div>
++      <div class="actions">
++        <button id="loadFolder" class="secondary" type="button" hidden>Load folder…</button>
++        <button id="install" class="secondary" type="button">Install from file…</button>
++      </div>
++    </header>
++    <p id="message" class="muted" role="status"></p>
++    <div id="developerBanner" class="notice" hidden>Developer mode is on: unsigned
 +      Atoms can be loaded from folders.</div>
-+    <div class="actions">
-+      <button id="install" class="primary" type="button">Install from file…</button>
-+      <button id="loadFolder" class="secondary" type="button" hidden>Load folder…</button>
-+    </div>
-+    <p id="message" role="status"></p>
 +
-+    <section id="builtIn"><h2>Atoms of Oxygen</h2><div class="list"></div></section>
-+    <section id="installed" hidden><h2>Installed</h2><div class="list"></div></section>
++    <section id="installed"><h2>Installed</h2><div class="list"></div></section>
 +    <section id="developer" hidden><h2>From folders</h2><div class="list"></div></section>
++    <section id="available" hidden><h2>More from Oxygen</h2><div class="list"></div></section>
 +    <section id="unknown" hidden>
 +      <h2>Not running</h2>
-+      <p class="detail">These were found in Oxygen's folder, but you didn't install
-+        them through this page, or they changed. Remove them if you don't know them.</p>
++      <p class="muted" style="margin-bottom: 14px">These were found in Oxygen's folder,
++        but you didn't install them through this page, or they changed. Remove them if
++        you don't know them.</p>
 +      <div class="list"></div>
 +    </section>
 +
-+    <div class="developer">
-+      <div class="card">
-+        <div class="text">
-+          <div class="name">Developer mode</div>
-+          <div class="detail">Load unsigned Atoms that you write yourself from a folder.</div>
++    <h2>Options</h2>
++    <div class="options">
++      <div class="option">
++        <div>
++          <b>Update Atoms automatically</b>
++          <div class="muted">Looks for updates of Oxygen's Atoms on GitHub once a day.
++            An update that may do more asks you first.</div>
++        </div>
++        <button id="check" class="link" type="button">Check now</button>
++        <button id="automaticUpdates" class="switch" type="button" role="switch"
++            aria-label="Update Atoms automatically"></button>
++      </div>
++      <div class="option">
++        <div>
++          <b>Developer mode</b>
++          <div class="muted">Load unsigned Atoms that you write yourself.
++            <a href="https://jonapoka.github.io/Oxygen-Atoms/" target="_blank"
++                style="color: var(--ox-accent)">How to write Atoms</a></div>
 +        </div>
 +        <button id="developerMode" class="switch" type="button" role="switch"
 +            aria-label="Developer mode"></button>
@@ -5301,7 +5799,7 @@
 +</html>
 --- /dev/null
 +++ b/chrome/browser/resources/oxygen_atoms/oxygen_atoms.ts
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,248 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -5323,129 +5821,233 @@
 +  return element as T;
 +}
 +
-+const message = getElement('message');
++const SECTIONS = ['installed', 'developer', 'available', 'unknown'];
 +
-+const SECTIONS: Record<Source, string> = {
-+  [Source.kBuiltIn]: 'builtIn',
-+  [Source.kInstalled]: 'installed',
-+  [Source.kDeveloper]: 'developer',
-+  [Source.kUnknown]: 'unknown',
-+};
++// Atoms that are being downloaded. Their buttons say so until it is done.
++const busy = new Set<string>();
 +
-+function text(className: string, content: string): HTMLElement {
-+  return Object.assign(document.createElement('div'), {className, textContent: content});
++function sectionOf(atom: Atom): string {
++  if (atom.available) {
++    return 'available';
++  }
++  switch (atom.source) {
++    case Source.kDeveloper:
++      return 'developer';
++    case Source.kUnknown:
++      return 'unknown';
++    default:
++      return 'installed';
++  }
 +}
 +
-+function link(label: string, onClick: () => void): HTMLButtonElement {
-+  const button = Object.assign(document.createElement('button'), {
-+    className: 'link',
-+    type: 'button',
-+    textContent: label,
-+  });
++function say(text: string) {
++  getElement('message').textContent = text;
++}
++
++function create<K extends keyof HTMLElementTagNameMap>(
++    tag: K, className: string, textContent = ''): HTMLElementTagNameMap[K] {
++  return Object.assign(document.createElement(tag), {className, textContent});
++}
++
++function createButton(
++    className: string, label: string, onClick: () => void): HTMLButtonElement {
++  const button = create('button', className, label);
++  button.type = 'button';
 +  button.addEventListener('click', onClick);
 +  return button;
 +}
 +
-+function createCard(atom: Atom): HTMLElement {
-+  const card = Object.assign(document.createElement('div'), {className: 'card'});
-+  const body = Object.assign(document.createElement('div'), {className: 'text'});
-+  const name = text('name', atom.name);
-+  if (atom.version) {
-+    name.append(Object.assign(document.createElement('span'),
-+                              {className: 'version', textContent: atom.version}));
-+  }
-+  body.append(name);
-+  if (atom.description) {
-+    body.append(text('detail', atom.description));
-+  }
-+  if (atom.source !== Source.kBuiltIn && atom.sites.length) {
-+    body.append(text('detail', atom.runsOnAllSites ?
-+                         'Runs on every website' :
-+                         `Runs on ${atom.sites.join(', ')}`));
-+  }
-+  if (atom.publisher) {
-+    body.append(text('detail', `Key ${atom.publisher}`));
-+  }
-+  if (atom.folder) {
-+    body.append(text('detail', atom.folder));
-+  }
-+  if (atom.source !== Source.kBuiltIn && atom.usesMainWorld) {
-+    body.append(text('warning', 'Can see what you type on these sites'));
-+  }
-+  if (atom.permissions.length) {
-+    const list = Object.assign(document.createElement('ul'), {className: 'detail'});
-+    for (const permission of atom.permissions) {
-+      list.append(Object.assign(document.createElement('li'), {textContent: permission}));
-+    }
-+    body.append(list);
-+  }
-+  if (atom.problem) {
-+    body.append(text('problem', atom.problem));
-+  }
-+  const links = Object.assign(document.createElement('div'), {className: 'links'});
-+  if (atom.hasSettings) {
-+    links.append(link('Settings', () => handler.openSettings(atom.id)));
-+  }
-+  if (atom.source === Source.kDeveloper) {
-+    links.append(link('Reload', async () => {
-+      message.textContent = (await handler.reload(atom.id)).message;
-+    }));
-+  }
-+  if (atom.source !== Source.kBuiltIn) {
-+    links.append(link('Remove', () => handler.remove(atom.id)));
-+  }
-+  if (links.children.length) {
-+    body.append(links);
-+  }
-+  card.append(body);
++// A picture that gives way to what is below it if it can't be shown.
++function addImage(parent: HTMLElement, atom: Atom, name: string) {
++  const image = document.createElement('img');
++  image.alt = '';
++  image.addEventListener('error', () => image.remove());
++  image.src = `image/${atom.id}/${name}.png?${atom.version}`;
++  parent.append(image);
++}
 +
-+  if (atom.source !== Source.kUnknown) {
-+    const toggle = Object.assign(document.createElement('button'), {
-+      className: 'switch',
-+      type: 'button',
-+      disabled: !!atom.problem,
-+    });
++async function setEnabled(atom: Atom, enabled: boolean) {
++  busy.add(atom.id);
++  refresh();
++  say('');
++  const {message} = await handler.setEnabled(atom.id, enabled);
++  busy.delete(atom.id);
++  say(message || (atom.available ? `${atom.name} is on.` : ''));
++  refresh();
++}
++
++function createControl(atom: Atom): HTMLElement {
++  const control = create('div', 'control');
++  if (atom.available) {
++    const get = createButton('primary', busy.has(atom.id) ? 'Getting…' : 'Get',
++                             () => setEnabled(atom, true));
++    get.disabled = busy.has(atom.id);
++    get.setAttribute('aria-label', `Get ${atom.name}`);
++    control.append(get);
++  } else if (atom.source !== Source.kUnknown) {
++    const toggle = createButton('switch', '', () => setEnabled(atom, !atom.enabled));
++    toggle.disabled = !!atom.problem || busy.has(atom.id);
 +    toggle.setAttribute('role', 'switch');
 +    toggle.setAttribute('aria-label', atom.name);
 +    toggle.setAttribute('aria-checked', String(atom.enabled));
-+    toggle.addEventListener('click', () => {
-+      const enabled = toggle.getAttribute('aria-checked') !== 'true';
-+      toggle.setAttribute('aria-checked', String(enabled));
-+      handler.setEnabled(atom.id, enabled);
-+    });
-+    card.append(toggle);
++    control.append(toggle);
 +  }
++  return control;
++}
++
++function describeMaker(atom: Atom): string {
++  const version = atom.version ? ` · ${atom.version}` : '';
++  if (atom.official) {
++    return `Oxygen${version}`;
++  }
++  if (atom.source === Source.kDeveloper) {
++    return `Unsigned${version}`;
++  }
++  return atom.publisher ? `Key ${atom.publisher.split(' ').slice(0, 2).join(' ')}…${version}` :
++                          atom.version;
++}
++
++function createDetails(atom: Atom): HTMLElement|null {
++  const lines = [...atom.permissions];
++  if (atom.sites.length) {
++    lines.unshift(
++        (atom.usesMainWorld ? 'See and change everything on ' : 'Read and change ') +
++        (atom.runsOnAllSites ? 'every website' : atom.sites.join(', ')));
++  }
++  if (atom.publisher) {
++    lines.push(`Signed with the key ${atom.publisher}`);
++  }
++  if (!lines.length) {
++    return null;
++  }
++  const details = create('details', '');
++  const list = create('ul', '');
++  list.append(...lines.map(line => create('li', '', line)));
++  details.append(create('summary', '', 'What it can do'), list);
++  details.open = openDetails.has(atom.id);
++  details.addEventListener('toggle', () => {
++    details.open ? openDetails.add(atom.id) : openDetails.delete(atom.id);
++  });
++  return details;
++}
++
++const openDetails = new Set<string>();
++
++function createLinks(atom: Atom): HTMLElement {
++  const links = create('div', 'links');
++  if (atom.waitingUpdate) {
++    links.append(createButton('link', `Update to ${atom.waitingUpdate}…`, async () => {
++      say((await handler.approveUpdate(atom.id)).message);
++    }));
++  }
++  if (atom.hasSettings) {
++    links.append(createButton('link', 'Settings', () => handler.openSettings(atom.id)));
++  }
++  if (atom.source === Source.kDeveloper) {
++    links.append(createButton('link', 'Reload', async () => {
++      say((await handler.reload(atom.id)).message);
++    }));
++  }
++  if (atom.removable) {
++    links.append(createButton('link quiet', 'Remove', () => handler.remove(atom.id)));
++  }
++  return links;
++}
++
++function createCard(atom: Atom): HTMLElement {
++  const card = create('article', 'atom');
++  card.dataset['id'] = atom.id;
++  card.classList.toggle('off', !atom.available && !atom.enabled);
++
++  const banner = create('div', 'banner');
++  if (atom.hasBanner) {
++    addImage(banner, atom, 'banner');
++  }
++  const icon = create('div', 'icon', atom.name.slice(0, 1).toUpperCase());
++  if (atom.hasIcon) {
++    addImage(icon, atom, 'icon');
++  }
++  const top = create('div', 'top');
++  top.append(icon, createControl(atom));
++
++  const body = create('div', 'body');
++  body.append(top, create('h3', '', atom.name), create('div', 'by', describeMaker(atom)));
++  if (atom.description) {
++    body.append(create('p', 'about', atom.description));
++  }
++  if (atom.folder) {
++    body.append(create('p', 'note', atom.folder));
++  }
++  if (!atom.official && atom.usesMainWorld) {
++    body.append(create('p', 'note warning', 'Can see what you type on these sites'));
++  }
++  if (atom.problem) {
++    body.append(create('p', 'note problem', atom.problem));
++  }
++  const details = createDetails(atom);
++  if (details) {
++    body.append(details);
++  }
++  const links = createLinks(atom);
++  if (links.children.length) {
++    body.append(links);
++  }
++  card.append(banner, body);
 +  return card;
 +}
 +
 +function render(state: State) {
-+  for (const id of Object.values(SECTIONS)) {
++  // Keeps the keyboard where it was.
++  const focused = document.activeElement?.closest<HTMLElement>('.atom')?.dataset['id'];
++  for (const id of SECTIONS) {
 +    const section = getElement(id);
-+    const cards = state.atoms.filter(atom => SECTIONS[atom.source] === id)
++    const cards = state.atoms.filter(atom => sectionOf(atom) === id)
++                      .sort((a, b) => a.name.localeCompare(b.name))
 +                      .map(createCard);
 +    section.querySelector('.list')!.replaceChildren(...cards);
-+    section.hidden = id !== 'builtIn' && cards.length === 0;
++    section.hidden = cards.length === 0;
 +  }
++  if (focused) {
++    document.querySelector<HTMLElement>(
++        `.atom[data-id="${CSS.escape(focused)}"] button`)?.focus({preventScroll: true});
++  }
++  getElement('automaticUpdates').setAttribute('aria-checked',
++                                              String(state.automaticUpdates));
 +  getElement('developerMode').setAttribute('aria-checked',
 +                                           String(state.developerMode));
 +  getElement('developerBanner').hidden = !state.developerMode;
 +  getElement('loadFolder').hidden = !state.developerMode;
 +}
 +
++async function refresh() {
++  render((await handler.getState()).state);
++}
++
++function isOn(id: string): boolean {
++  return getElement(id).getAttribute('aria-checked') === 'true';
++}
++
 +getElement('install').addEventListener('click', async () => {
-+  message.textContent = (await handler.installFromFile()).message;
++  say((await handler.installFromFile()).message);
 +});
 +getElement('loadFolder').addEventListener('click', async () => {
-+  message.textContent = (await handler.loadFolder()).message;
++  say((await handler.loadFolder()).message);
++});
++getElement('check').addEventListener('click', async () => {
++  say('Looking for updates…');
++  say((await handler.checkForUpdates()).message);
++});
++getElement('automaticUpdates').addEventListener('click', () => {
++  handler.setAutomaticUpdates(!isOn('automaticUpdates'));
++  refresh();
 +});
 +getElement('developerMode').addEventListener('click', async () => {
-+  const on = getElement('developerMode').getAttribute('aria-checked') !== 'true';
-+  await handler.setDeveloperMode(on);
-+  render((await handler.getState()).state);
++  await handler.setDeveloperMode(!isOn('developerMode'));
++  refresh();
 +});
 +
 +callbackRouter.stateChanged.addListener(render);
-+handler.getState().then(({state}) => render(state));
++refresh();
 --- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
 +++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
 @@ -140,6 +140,7 @@
@@ -7505,7 +8107,7 @@
    // Module specific registration functions:
 --- /dev/null
 +++ b/chrome/browser/ui/webui/oxygen_atoms/atom_host_manager.h
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,251 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -7548,6 +8150,7 @@
 +
 +namespace oxygen::atoms {
 +
++class AtomUpdater;
 +class ProgramRunner;
 +
 +// Runs the background parts of a profile's Atoms, each in a hidden page at
@@ -7568,6 +8171,9 @@
 +  ~AtomHostManager() override;
 +
 +  static AtomHostManager* GetForProfile(Profile* profile);
++
++  // Null if the profile has no Atoms.
++  AtomUpdater* updater() { return updater_.get(); }
 +
 +  // Starts the background parts. Done once the browser is up.
 +  void Start();
@@ -7741,6 +8347,7 @@
 +  // What the last tab events said, to send changes only.
 +  std::map<int32_t, std::string> tab_state_;
 +  std::unique_ptr<ProgramRunner> programs_;
++  std::unique_ptr<AtomUpdater> updater_;
 +  std::unique_ptr<download::AllDownloadItemNotifier> download_notifier_;
 +  scoped_refptr<ui::SelectFileDialog> select_file_dialog_;
 +  base::CallbackListSubscription atoms_subscription_;
@@ -7754,7 +8361,7 @@
 +#endif  // CHROME_BROWSER_UI_WEBUI_OXYGEN_ATOMS_ATOM_HOST_MANAGER_H_
 --- /dev/null
 +++ b/chrome/browser/ui/webui/oxygen_atoms/atom_host_manager.cc
-@@ -0,0 +1,1418 @@
+@@ -0,0 +1,1436 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -7764,6 +8371,7 @@
 +#include <algorithm>
 +#include <utility>
 +
++#include "base/command_line.h"
 +#include "base/files/file_util.h"
 +#include "base/functional/bind.h"
 +#include "base/json/json_reader.h"
@@ -7780,6 +8388,7 @@
 +#include "chrome/browser/oxygen/atoms/atom_prefs.h"
 +#include "chrome/browser/oxygen/atoms/atom_programs.h"
 +#include "chrome/browser/oxygen/atoms/atom_service_factory.h"
++#include "chrome/browser/oxygen/atoms/atom_updater.h"
 +#include "chrome/browser/platform_util.h"
 +#include "chrome/browser/profiles/profile.h"
 +#include "chrome/browser/profiles/profile_keyed_service_factory.h"
@@ -7826,6 +8435,10 @@
 +namespace oxygen::atoms {
 +
 +namespace {
++
++// Where the official Atoms are, instead of kOfficialAtomsUrl. They must still be
++// signed with the official key.
++constexpr char kAtomsUrlSwitch[] = "oxygen-atoms-url";
 +
 +constexpr size_t kMaxStorageSize = 256 * 1024;
 +constexpr size_t kMaxStorageKeyLength = 200;
@@ -7965,6 +8578,14 @@
 +  if (!service) {
 +    return;
 +  }
++  // Tests serve the same signed files from elsewhere.
++  const base::CommandLine& command_line = *base::CommandLine::ForCurrentProcess();
++  updater_ = std::make_unique<AtomUpdater>(
++      *profile->GetPrefs(), *service,
++      profile->GetDefaultStoragePartition()->GetURLLoaderFactoryForBrowserProcess(),
++      GURL(command_line.HasSwitch(kAtomsUrlSwitch)
++               ? command_line.GetSwitchValueASCII(kAtomsUrlSwitch)
++               : kOfficialAtomsUrl));
 +  atoms_subscription_ = service->AddObserver(base::BindRepeating(
 +      &AtomHostManager::OnAtomsChanged, weak_factory_.GetWeakPtr()));
 +  service->SetDownloadPathDecider(base::BindRepeating(
@@ -8000,9 +8621,13 @@
 +  download_notifier_ = std::make_unique<download::AllDownloadItemNotifier>(
 +      profile_->GetDownloadManager(), this);
 +  OnAtomsChanged();
++  if (updater_) {
++    updater_->Start();
++  }
 +}
 +
 +void AtomHostManager::Shutdown() {
++  updater_.reset();
 +  if (AtomService* service = AtomServiceFactory::GetForProfile(profile_)) {
 +    service->SetDownloadPathDecider(DownloadPathDecider());
 +  }
@@ -9506,1884 +10131,6 @@
 +:focus-visible { outline: 2px solid var(--ox-accent);
 + outline-offset: 2px; }
 +@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/resource_manager/atom.json
-@@ -0,0 +1,12 @@
-+{
-+  "format": 1,
-+  "id": "resource-manager",
-+  "name": "Resource Manager",
-+  "version": "1.0.0",
-+  "description": "Pauses and suspends tabs you don't use, so the open tab gets more memory and processor time.",
-+  "background": "background.js",
-+  "options": "settings.html",
-+  "assets": ["policy.js", "settings.js"],
-+  "permissions": ["tabs", "storage"],
-+  "enabled_by_default": false
-+}
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/resource_manager/background.js
-@@ -0,0 +1,30 @@
-+// Copyright 2026 The Oxygen Browser Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+import {DEFAULTS, plan} from './policy.js';
-+
-+let running = false;
-+
-+async function tick() {
-+  if (running) {
-+    return;
-+  }
-+  running = true;
-+  try {
-+    const settings = {...DEFAULTS, ...await oxygen.storage.get('settings')};
-+    const tabs = await oxygen.tabs.query();
-+    const {pause, suspend} = plan(tabs, await oxygen.system.memory(), settings);
-+    for (const id of suspend) {
-+      await oxygen.tabs.discard(id);
-+    }
-+    for (const id of pause) {
-+      await oxygen.tabs.freeze(id);
-+    }
-+  } finally {
-+    running = false;
-+  }
-+}
-+
-+setInterval(tick, 60 * 1000);
-+tick();
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/resource_manager/policy.js
-@@ -0,0 +1,91 @@
-+// Copyright 2026 The Oxygen Browser Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+// Which tabs to pause or suspend. Only decides, so it can be tested alone.
-+
-+export const DEFAULTS = {
-+  // Minutes without use. 0 switches a rule off.
-+  pauseAfter: 5,
-+  suspendAfter: 60,
-+  // At most this many tabs in memory. 0 for no limit.
-+  maxLoaded: 0,
-+  // Suspend background tabs that use more than this many MB.
-+  tabLimitMb: 0,
-+  // Suspend the oldest tabs while less of the PC's memory is free.
-+  minFreePercent: 10,
-+  keepPinned: true,
-+  // {site, policy}: "keep" never touches a site, "fast" suspends it after a
-+  // minute.
-+  sites: [],
-+};
-+
-+const FAST_MINUTES = 1;
-+
-+export function hostOf(url) {
-+  try {
-+    const {protocol, hostname} = new URL(url);
-+    return protocol === 'http:' || protocol === 'https:' ? hostname : '';
-+  } catch {
-+    return '';
-+  }
-+}
-+
-+export function matches(host, site) {
-+  return host === site || host.endsWith('.' + site);
-+}
-+
-+export function policyFor(tab, settings) {
-+  const host = hostOf(tab.url);
-+  return settings.sites.find(({site}) => matches(host, site))?.policy || 'normal';
-+}
-+
-+// Tabs in use stay as they are: open, playing, in a call or holding text that
-+// the user typed.
-+function isInUse(tab, settings) {
-+  return tab.active || tab.audible || tab.busy || tab.edited ||
-+      (tab.pinned && settings.keepPinned) || !hostOf(tab.url) ||
-+      policyFor(tab, settings) === 'keep';
-+}
-+
-+// Returns {pause, suspend}: lists of tab ids. `memory` is what
-+// oxygen.system.memory() says.
-+export function plan(tabs, memory, settings) {
-+  const idle = tabs.filter(tab => !tab.discarded && !isInUse(tab, settings))
-+                   .sort((a, b) => b.inactiveSeconds - a.inactiveSeconds);
-+  const suspend = new Set();
-+
-+  for (const tab of idle) {
-+    const minutes = tab.inactiveSeconds / 60;
-+    const limit = policyFor(tab, settings) === 'fast' ? FAST_MINUTES :
-+                                                        settings.suspendAfter;
-+    if ((limit && minutes >= limit) ||
-+        (settings.tabLimitMb && minutes >= 1 &&
-+         tab.memoryKb / 1024 > settings.tabLimitMb)) {
-+      suspend.add(tab.id);
-+    }
-+  }
-+
-+  const rest = idle.filter(tab => !suspend.has(tab.id));
-+  if (settings.maxLoaded) {
-+    const loaded = tabs.filter(tab => !tab.discarded).length - suspend.size;
-+    for (const tab of rest.splice(0, Math.max(0, loaded - settings.maxLoaded))) {
-+      suspend.add(tab.id);
-+    }
-+  }
-+  if (settings.minFreePercent && memory.totalMb) {
-+    let missing =
-+        memory.totalMb * settings.minFreePercent / 100 - memory.availableMb;
-+    while (missing > 0 && rest.length) {
-+      const tab = rest.shift();
-+      suspend.add(tab.id);
-+      // Unknown sizes count as a small tab, so this always ends.
-+      missing -= Math.max(tab.memoryKb / 1024, 50);
-+    }
-+  }
-+
-+  const pause = rest.filter(
-+      tab => settings.pauseAfter && !tab.frozen &&
-+          tab.inactiveSeconds / 60 >= settings.pauseAfter);
-+  return {pause: pause.map(tab => tab.id), suspend: [...suspend]};
-+}
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/resource_manager/settings.html
-@@ -0,0 +1,63 @@
-+<!doctype html>
-+<html lang="en">
-+  <head>
-+    <meta charset="utf-8">
-+    <title>Resource Manager</title>
-+    <link rel="stylesheet" href="/_oxygen/page.css">
-+    <style>
-+      meter { height: 10px; width: 100%; }
-+      .tab { gap: 10px; }
-+      .tab .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-+      .state { font-size: 12px; min-width: 74px; text-align: end; }
-+      .size { font-variant-numeric: tabular-nums; min-width: 64px; text-align: end; }
-+    </style>
-+  </head>
-+  <body>
-+    <h1>Resource Manager</h1>
-+    <p class="muted">Tabs that play sound, are in a call, or hold text you typed are never touched.</p>
-+
-+    <h2>Memory now</h2>
-+    <div class="card">
-+      <meter id="memory" min="0" max="100" low="70" high="90" optimum="0"></meter>
-+      <p id="memoryText" class="muted"></p>
-+    </div>
-+
-+    <h2>When you leave a tab</h2>
-+    <div class="card" id="settings">
-+      <label class="row"><span class="grow">Pause it after<div class="muted">It stays in memory but stops working, so the open tab has priority.</div></span>
-+        <input type="number" name="pauseAfter" min="0" max="1440"> min</label>
-+      <label class="row"><span class="grow">Suspend it after<div class="muted">Frees its memory. It loads again when you open it.</div></span>
-+        <input type="number" name="suspendAfter" min="0" max="10080"> min</label>
-+      <label class="row"><span class="grow">Leave pinned tabs alone</span>
-+        <input type="checkbox" name="keepPinned"></label>
-+    </div>
-+
-+    <h2>Limits</h2>
-+    <div class="card" id="limits">
-+      <label class="row"><span class="grow">Most tabs in memory</span>
-+        <input type="number" name="maxLoaded" min="0" max="999"></label>
-+      <label class="row"><span class="grow">Most memory for a tab in the background</span>
-+        <input type="number" name="tabLimitMb" min="0" max="99999" step="50"> MB</label>
-+      <label class="row"><span class="grow">Suspend old tabs when the PC has less free memory than</span>
-+        <input type="number" name="minFreePercent" min="0" max="90"> %</label>
-+    </div>
-+    <p class="muted">0 switches a rule off.</p>
-+
-+    <h2>Sites</h2>
-+    <div class="card">
-+      <div id="sites"></div>
-+      <form class="row" id="addSite">
-+        <input class="grow" id="site" placeholder="example.com" aria-label="Site" required>
-+        <select id="policy" aria-label="What to do">
-+          <option value="keep">Never touch</option>
-+          <option value="fast">Suspend after 1 min</option>
-+        </select>
-+        <button>Add</button>
-+      </form>
-+    </div>
-+
-+    <h2>Open tabs</h2>
-+    <div class="card" id="tabs"></div>
-+    <script type="module" src="settings.js"></script>
-+  </body>
-+</html>
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/resource_manager/settings.js
-@@ -0,0 +1,108 @@
-+// Copyright 2026 The Oxygen Browser Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+import {DEFAULTS} from './policy.js';
-+
-+const settings = {...DEFAULTS, ...await oxygen.storage.get('settings')};
-+const $ = id => document.getElementById(id);
-+
-+function element(tag, className, text = '') {
-+  return Object.assign(document.createElement(tag), {className, textContent: text});
-+}
-+
-+function save() {
-+  return oxygen.storage.set('settings', settings);
-+}
-+
-+for (const input of document.querySelectorAll('input[name]')) {
-+  if (input.type === 'checkbox') {
-+    input.checked = settings[input.name];
-+  } else {
-+    input.value = settings[input.name];
-+  }
-+  input.addEventListener('change', () => {
-+    if (input.type === 'checkbox') {
-+      settings[input.name] = input.checked;
-+    } else if (input.checkValidity()) {
-+      settings[input.name] = Number(input.value) || 0;
-+    }
-+    save();
-+  });
-+}
-+
-+function showSites() {
-+  $('sites').replaceChildren(...settings.sites.map((entry, index) => {
-+    const row = element('div', 'row');
-+    const remove = element('button', 'quiet', 'Remove');
-+    remove.addEventListener('click', () => {
-+      settings.sites.splice(index, 1);
-+      save();
-+      showSites();
-+    });
-+    row.append(element('span', 'grow', entry.site),
-+               element('span', 'muted', entry.policy === 'keep' ?
-+                           'Never touched' : 'Suspended after 1 min'),
-+               remove);
-+    return row;
-+  }));
-+}
-+
-+$('addSite').addEventListener('submit', event => {
-+  event.preventDefault();
-+  let host;
-+  try {
-+    const text = $('site').value.trim();
-+    host = new URL(text.includes('://') ? text : `https://${text}`).hostname;
-+  } catch {
-+    $('site').select();
-+    return;
-+  }
-+  const site = host.replace(/^www\./, '');
-+  settings.sites = settings.sites.filter(entry => entry.site !== site);
-+  settings.sites.push({site, policy: $('policy').value});
-+  $('site').value = '';
-+  save();
-+  showSites();
-+});
-+
-+function stateOf(tab) {
-+  if (tab.active) return 'Open';
-+  if (tab.discarded) return 'Suspended';
-+  if (tab.frozen) return 'Paused';
-+  if (tab.audible) return 'Playing';
-+  if (tab.busy) return 'In use';
-+  if (tab.edited) return 'Has text';
-+  return 'Loaded';
-+}
-+
-+async function showTabs() {
-+  const [tabs, memory] =
-+      await Promise.all([oxygen.tabs.query(), oxygen.system.memory()]);
-+  const used = memory.totalMb - memory.availableMb;
-+  $('memory').value = memory.totalMb ? 100 * used / memory.totalMb : 0;
-+  $('memoryText').textContent =
-+      `${(used / 1024).toFixed(1)} of ${(memory.totalMb / 1024).toFixed(1)} GB of the PC's memory is used`;
-+  tabs.sort((a, b) => b.memoryKb - a.memoryKb);
-+  $('tabs').replaceChildren(...tabs.map(tab => {
-+    const row = element('div', 'row tab');
-+    const title = element('span', 'grow title', tab.title || tab.url);
-+    title.title = tab.url;
-+    const suspend = element('button', 'quiet', 'Suspend');
-+    suspend.disabled = tab.active || tab.discarded;
-+    suspend.addEventListener('click', async () => {
-+      await oxygen.tabs.discard(tab.id);
-+      showTabs();
-+    });
-+    row.append(title, element('span', 'state muted', stateOf(tab)),
-+               element('span', 'size muted', tab.memoryKb && !tab.discarded ?
-+                           `${Math.round(tab.memoryKb / 1024)} MB` : ''),
-+               suspend);
-+    return row;
-+  }));
-+}
-+
-+showSites();
-+showTabs();
-+oxygen.tabs.onEvent(showTabs);
-+setInterval(showTabs, 5000);
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/midnight/atom.json
-@@ -0,0 +1,24 @@
-+{
-+  "format": 1,
-+  "id": "midnight",
-+  "name": "Midnight",
-+  "version": "1.0.0",
-+  "description": "A deep blue theme for the whole browser.",
-+  "theme": {
-+    "frame": "#0B1020",
-+    "frame_inactive": "#0E1426",
-+    "toolbar": "#161E36",
-+    "toolbar_text": "#E4E9F7",
-+    "toolbar_icon": "#A9B7DD",
-+    "tab_text": "#F2F5FF",
-+    "tab_inactive": "#0B1020",
-+    "tab_inactive_text": "#8D9AC0",
-+    "omnibox": "#0B1020",
-+    "omnibox_text": "#F2F5FF",
-+    "bookmarks_text": "#C9D3EE",
-+    "ntp_background": "#0E1426",
-+    "ntp_text": "#E4E9F7",
-+    "accent": "#7FA2FF"
-+  },
-+  "enabled_by_default": false
-+}
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/daylight/atom.json
-@@ -0,0 +1,10 @@
-+{
-+  "format": 1,
-+  "id": "daylight",
-+  "name": "Daylight",
-+  "version": "1.0.0",
-+  "description": "Colors the browser by the time of day: cool mornings, bright days, warm evenings and dark nights.",
-+  "background": "background.js",
-+  "permissions": ["theme"],
-+  "enabled_by_default": false
-+}
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/daylight/background.js
-@@ -0,0 +1,67 @@
-+// Copyright 2026 The Oxygen Browser Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+// The colors at some hours. Between them, the colors blend, except text, which
-+// switches with the nearest one so that it stays readable.
-+const DAY = [
-+  {hour: 0, frame: '#0D1017', toolbar: '#171C27', accent: '#8FA8D8', text: '#E6EAF2'},
-+  {hour: 5, frame: '#0D1017', toolbar: '#171C27', accent: '#8FA8D8', text: '#E6EAF2'},
-+  {hour: 7, frame: '#C9D8E6', toolbar: '#EEF4F9', accent: '#3F6E93', text: '#16202B'},
-+  {hour: 12, frame: '#D9E7F2', toolbar: '#FFFFFF', accent: '#2C6A9B', text: '#16202B'},
-+  {hour: 17, frame: '#EBD6BE', toolbar: '#FFF6EA', accent: '#A35A1F', text: '#2A1D10'},
-+  {hour: 20, frame: '#2B1D26', toolbar: '#3A2833', accent: '#F0A37C', text: '#F6E9E4'},
-+  {hour: 24, frame: '#0D1017', toolbar: '#171C27', accent: '#8FA8D8', text: '#E6EAF2'},
-+];
-+
-+function blend(from, to, part) {
-+  const channel = (color, i) => parseInt(color.slice(1 + 2 * i, 3 + 2 * i), 16);
-+  return '#' + [0, 1, 2].map(i => {
-+    const value = channel(from, i) + (channel(to, i) - channel(from, i)) * part;
-+    return Math.round(value).toString(16).padStart(2, '0');
-+  }).join('');
-+}
-+
-+function colorsAt(hour) {
-+  const next = DAY.findIndex(entry => entry.hour > hour);
-+  const from = DAY[next - 1], to = DAY[next];
-+  // Light and dark never mix: text on a half-way gray can't be read.
-+  const isSwitch = from.text !== to.text;
-+  const progress = (hour - from.hour) / (to.hour - from.hour);
-+  const part = isSwitch ? Math.round(progress) : progress;
-+  const frame = blend(from.frame, to.frame, part);
-+  const toolbar = blend(from.toolbar, to.toolbar, part);
-+  const text = part < 0.5 ? from.text : to.text;
-+  return {
-+    frame,
-+    frame_inactive: frame,
-+    tab_inactive: frame,
-+    toolbar,
-+    omnibox: frame,
-+    ntp_background: toolbar,
-+    accent: blend(from.accent, to.accent, part),
-+    toolbar_text: text,
-+    toolbar_icon: text,
-+    tab_text: text,
-+    tab_inactive_text: text,
-+    omnibox_text: text,
-+    bookmarks_text: text,
-+    ntp_text: text,
-+  };
-+}
-+
-+let last = '';
-+
-+function update() {
-+  const now = new Date();
-+  // Every quarter of an hour, since each change redraws the browser.
-+  const hour = now.getHours() + Math.floor(now.getMinutes() / 15) / 4;
-+  const colors = colorsAt(hour);
-+  if (JSON.stringify(colors) !== last) {
-+    last = JSON.stringify(colors);
-+    oxygen.theme.setColors(colors);
-+  }
-+}
-+
-+update();
-+setInterval(update, 60 * 1000);
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/theme_studio/atom.json
-@@ -0,0 +1,12 @@
-+{
-+  "format": 1,
-+  "id": "theme-studio",
-+  "name": "Theme Studio",
-+  "version": "1.0.0",
-+  "description": "Choose the color of every part of the browser, with a live preview.",
-+  "background": "background.js",
-+  "options": "settings.html",
-+  "assets": ["themes.js", "settings.js"],
-+  "permissions": ["storage", "theme"],
-+  "enabled_by_default": false
-+}
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/theme_studio/background.js
-@@ -0,0 +1,7 @@
-+// Copyright 2026 The Oxygen Browser Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+import {PRESETS} from './themes.js';
-+
-+oxygen.theme.setColors(await oxygen.storage.get('colors') || PRESETS.Glacier);
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/theme_studio/themes.js
-@@ -0,0 +1,68 @@
-+// Copyright 2026 The Oxygen Browser Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+// The parts in groups, with the names that users see.
-+export const PARTS = [
-+  ['Window and tabs', {
-+    frame: 'Window',
-+    frame_inactive: 'Window in the background',
-+    tab_text: 'Open tab text',
-+    tab_inactive: 'Other tabs',
-+    tab_inactive_text: 'Other tabs text',
-+  }],
-+  ['Toolbar', {
-+    toolbar: 'Toolbar and open tab',
-+    toolbar_text: 'Text',
-+    toolbar_icon: 'Icons',
-+    omnibox: 'Address bar',
-+    omnibox_text: 'Address bar text',
-+    bookmarks_text: 'Bookmarks',
-+  }],
-+  ['New tab and highlights', {
-+    ntp_background: 'New tab background',
-+    ntp_text: 'New tab text',
-+    accent: 'Highlights',
-+  }],
-+];
-+
-+// Makes the colors of every part from four.
-+export function build(frame, toolbar, text, accent) {
-+  return {
-+    frame,
-+    frame_inactive: frame,
-+    tab_text: text,
-+    tab_inactive: frame,
-+    tab_inactive_text: text,
-+    toolbar,
-+    toolbar_text: text,
-+    toolbar_icon: text,
-+    omnibox: frame,
-+    omnibox_text: text,
-+    bookmarks_text: text,
-+    ntp_background: toolbar,
-+    ntp_text: text,
-+    accent,
-+  };
-+}
-+
-+export const PRESETS = {
-+  Paper: build('#E8E1D3', '#FAF6EC', '#2C261B', '#8A5A2B'),
-+  Glacier: build('#D4E3EC', '#F3F9FC', '#14242E', '#2B7196'),
-+  Forest: build('#13201A', '#1D2F26', '#E3EFE7', '#7CC79B'),
-+  Ember: build('#1E1413', '#2E1E1B', '#F7E8E2', '#F28B5B'),
-+  Graphite: build('#17181A', '#242629', '#ECEDEF', '#B4BBC4'),
-+};
-+
-+// The contrast of two colors, from 1 to 21, as WCAG defines it.
-+export function contrast(a, b) {
-+  const luminance = color => {
-+    const [r, g, bl] = [1, 3, 5].map(i => {
-+      const value = parseInt(color.slice(i, i + 2), 16) / 255;
-+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-+    });
-+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
-+  };
-+  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
-+  return (light + 0.05) / (dark + 0.05);
-+}
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/theme_studio/settings.html
-@@ -0,0 +1,28 @@
-+<!doctype html>
-+<html lang="en">
-+  <head>
-+    <meta charset="utf-8">
-+    <title>Theme Studio</title>
-+    <link rel="stylesheet" href="/_oxygen/page.css">
-+    <style>
-+      #presets { display: flex; flex-wrap: wrap; gap: 10px; }
-+      .preset { align-items: center; display: flex; gap: 8px; }
-+      .dots { border: 1px solid var(--ox-hairline); border-radius: 999px; display: flex; overflow: hidden; }
-+      .dots span { height: 16px; width: 12px; }
-+    </style>
-+  </head>
-+  <body>
-+    <h1>Theme Studio</h1>
-+    <p class="muted">Changes show in the browser right away.</p>
-+    <h2>Start from</h2>
-+    <div id="presets"></div>
-+    <div id="parts"></div>
-+    <p id="warning" class="warning" role="status"></p>
-+    <h2>Share</h2>
-+    <div class="card">
-+      <p class="muted">Copy this text to keep a theme, or paste one to use it.</p>
-+      <textarea id="code" rows="4" spellcheck="false" style="width: 100%" aria-label="Theme as text"></textarea>
-+    </div>
-+    <script type="module" src="settings.js"></script>
-+  </body>
-+</html>
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/theme_studio/settings.js
-@@ -0,0 +1,86 @@
-+// Copyright 2026 The Oxygen Browser Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+import {contrast, PARTS, PRESETS} from './themes.js';
-+
-+let colors = await oxygen.storage.get('colors') || {...PRESETS.Glacier};
-+const $ = id => document.getElementById(id);
-+const inputs = new Map();
-+
-+// Text and what it is shown on.
-+const PAIRS = [
-+  ['tab_text', 'toolbar', 'Open tab text'],
-+  ['tab_inactive_text', 'tab_inactive', 'Other tabs text'],
-+  ['toolbar_text', 'toolbar', 'Toolbar text'],
-+  ['omnibox_text', 'omnibox', 'Address bar text'],
-+  ['bookmarks_text', 'toolbar', 'Bookmarks'],
-+  ['ntp_text', 'ntp_background', 'New tab text'],
-+];
-+
-+async function apply(save = true) {
-+  for (const [part, input] of inputs) {
-+    input.value = colors[part];
-+  }
-+  $('code').value = JSON.stringify(colors);
-+  const hard = PAIRS.filter(([text, on]) => contrast(colors[text], colors[on]) < 3)
-+                   .map(([, , label]) => label);
-+  $('warning').textContent = hard.length ? `Hard to read: ${hard.join(', ')}` : '';
-+  await oxygen.theme.setColors(colors);
-+  if (save) {
-+    await oxygen.storage.set('colors', colors);
-+  }
-+}
-+
-+for (const [title, parts] of PARTS) {
-+  const heading = Object.assign(document.createElement('h2'), {textContent: title});
-+  const card = Object.assign(document.createElement('div'), {className: 'card'});
-+  for (const [part, label] of Object.entries(parts)) {
-+    const row = Object.assign(document.createElement('label'), {className: 'row'});
-+    const input = Object.assign(document.createElement('input'), {type: 'color'});
-+    input.addEventListener('input', () => {
-+      colors[part] = input.value;
-+      apply(false);
-+    });
-+    input.addEventListener('change', () => apply());
-+    inputs.set(part, input);
-+    row.append(Object.assign(document.createElement('span'),
-+                             {className: 'grow', textContent: label}), input);
-+    card.append(row);
-+  }
-+  $('parts').append(heading, card);
-+}
-+
-+for (const [name, preset] of Object.entries(PRESETS)) {
-+  const button = Object.assign(document.createElement('button'), {className: 'preset'});
-+  const dots = Object.assign(document.createElement('span'), {className: 'dots'});
-+  for (const part of ['frame', 'toolbar', 'accent']) {
-+    const dot = document.createElement('span');
-+    dot.style.background = preset[part];
-+    dots.append(dot);
-+  }
-+  button.append(dots, name);
-+  button.addEventListener('click', () => {
-+    colors = {...preset};
-+    apply();
-+  });
-+  $('presets').append(button);
-+}
-+
-+$('code').addEventListener('change', () => {
-+  try {
-+    const pasted = JSON.parse($('code').value);
-+    const next = {...colors};
-+    for (const part of inputs.keys()) {
-+      if (/^#[0-9a-f]{6}$/i.test(pasted[part])) {
-+        next[part] = pasted[part].toLowerCase();
-+      }
-+    }
-+    colors = next;
-+    apply();
-+  } catch {
-+    $('warning').textContent = 'This isn\'t a theme';
-+  }
-+});
-+
-+apply(false);
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/file_system/atom.json
-@@ -0,0 +1,12 @@
-+{
-+  "format": 1,
-+  "id": "file-system",
-+  "name": "File System",
-+  "version": "1.0.0",
-+  "description": "Sorts downloads into folders, renames them and opens them in your apps, by rules you choose.",
-+  "background": "background.js",
-+  "options": "settings.html",
-+  "assets": ["rules.js", "settings.js"],
-+  "permissions": ["downloads", "storage", "programs"],
-+  "enabled_by_default": false
-+}
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/file_system/background.js
-@@ -0,0 +1,36 @@
-+// Copyright 2026 The Oxygen Browser Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+import {DEFAULT_RULES, findRule, pathFor} from './rules.js';
-+
-+// The rule of each download that is under way, for what follows it.
-+const started = new Map();
-+
-+oxygen.downloads.onDecidePath(async download => {
-+  const rules = await oxygen.storage.get('rules') || DEFAULT_RULES;
-+  const rule = findRule(download, rules);
-+  if (!rule) {
-+    return undefined;
-+  }
-+  started.set(download.id, rule);
-+  return pathFor(download, rule);
-+});
-+
-+oxygen.downloads.onEvent(download => {
-+  if (download.state === 'in_progress') {
-+    return;
-+  }
-+  const rule = started.get(download.id);
-+  started.delete(download.id);
-+  if (!rule?.then || download.state !== 'complete') {
-+    return;
-+  }
-+  if (rule.then === 'open') {
-+    oxygen.downloads.open(download.id);
-+  } else if (rule.then === 'show') {
-+    oxygen.downloads.show(download.id);
-+  } else if (rule.then.startsWith('app-')) {
-+    oxygen.programs.run(rule.then, [download.path]).catch(console.error);
-+  }
-+});
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/file_system/rules.js
-@@ -0,0 +1,76 @@
-+// Copyright 2026 The Oxygen Browser Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+// Where downloads go. Only decides, so it can be tested alone.
-+
-+export const TYPES = {
-+  any: {label: 'Any file', extensions: []},
-+  pictures: {label: 'Pictures', extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'bmp', 'svg', 'heic', 'tif', 'tiff', 'psd', 'raw']},
-+  videos: {label: 'Videos', extensions: ['mp4', 'mkv', 'webm', 'mov', 'avi', 'wmv', 'm4v', 'mpg', 'mpeg']},
-+  music: {label: 'Music', extensions: ['mp3', 'm4a', 'flac', 'wav', 'ogg', 'opus', 'aac', 'wma']},
-+  documents: {label: 'Documents', extensions: ['pdf', 'doc', 'docx', 'odt', 'rtf', 'txt', 'md', 'epub', 'xls', 'xlsx', 'ods', 'csv', 'ppt', 'pptx', 'odp']},
-+  archives: {label: 'Archives', extensions: ['zip', '7z', 'rar', 'tar', 'gz', 'xz', 'bz2', 'zst', 'iso']},
-+  programs: {label: 'Programs', extensions: ['exe', 'msi', 'msix', 'appx', 'apk', 'jar', 'bat', 'ps1']},
-+};
-+
-+// The first rule that fits a download applies.
-+export const DEFAULT_RULES =
-+    ['pictures', 'videos', 'music', 'documents', 'archives', 'programs'].map(
-+        type => ({type, site: '', contains: '', folder: TYPES[type].label, name: '{name}', then: ''}));
-+
-+function splitName(fileName) {
-+  // Both parts of endings like .tar.gz belong together.
-+  const match = /^(.+?)((?:\.tar)?\.[^.\s]{1,10})$/i.exec(fileName);
-+  return match ? {name: match[1], extension: match[2]} : {name: fileName, extension: ''};
-+}
-+
-+function siteOf(download) {
-+  for (const url of [download.referrer, download.url]) {
-+    try {
-+      const {hostname} = new URL(url);
-+      if (hostname) {
-+        return hostname.replace(/^www\./, '');
-+      }
-+    } catch {
-+      // Try the next one.
-+    }
-+  }
-+  return '';
-+}
-+
-+// A name that Windows takes for one folder or file.
-+export function cleanPart(text) {
-+  const clean = text.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
-+                    .slice(0, 120).trim().replace(/[. ]+$/, '');
-+  return /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(clean) ? `_${clean}` : clean;
-+}
-+
-+export function findRule(download, rules) {
-+  const {name, extension} = splitName(download.fileName);
-+  const last = extension.split('.').pop().toLowerCase();
-+  const site = siteOf(download);
-+  return rules.find(
-+      rule => (rule.type === 'any' || TYPES[rule.type]?.extensions.includes(last)) &&
-+          (!rule.site || site === rule.site || site.endsWith('.' + rule.site)) &&
-+          (!rule.contains ||
-+           name.toLowerCase().includes(rule.contains.toLowerCase())));
-+}
-+
-+// The path below the downloads folder, like "Pictures/2026-01-31 cat.png".
-+export function pathFor(download, rule, now = new Date()) {
-+  const {name, extension} = splitName(download.fileName);
-+  const two = number => String(number).padStart(2, '0');
-+  const values = {
-+    name,
-+    site: siteOf(download) || 'other',
-+    year: String(now.getFullYear()),
-+    month: two(now.getMonth() + 1),
-+    date: `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`,
-+  };
-+  // What a site chose, such as a name with slashes, can't make folders.
-+  const fill = text => cleanPart(text.replace(
-+      /\{(\w+)\}/g, (all, key) => Object.hasOwn(values, key) ? values[key] : all));
-+  const folders = rule.folder.split(/[\\/]/).map(fill).filter(Boolean);
-+  return [...folders, (fill(rule.name || '{name}') || 'download') + extension].join('/');
-+}
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/file_system/settings.html
-@@ -0,0 +1,34 @@
-+<!doctype html>
-+<html lang="en">
-+  <head>
-+    <meta charset="utf-8">
-+    <title>File System</title>
-+    <link rel="stylesheet" href="/_oxygen/page.css">
-+    <style>
-+      .rule { display: grid; gap: 10px 12px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-+      .rule label { display: grid; font-size: 13px; gap: 4px; }
-+      .rule input, .rule select { width: 100%; }
-+      .rule .foot { align-items: center; display: flex; gap: 8px; grid-column: 1 / -1; }
-+      .rule .example { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-+      @media (max-width: 600px) { .rule { grid-template-columns: 1fr; } }
-+    </style>
-+  </head>
-+  <body>
-+    <h1>File System</h1>
-+    <p class="muted">The first rule that fits a download decides. Folders are below <span id="downloads">your downloads folder</span>.</p>
-+    <p><button id="add" class="primary">Add a rule</button> <button id="reset" class="quiet">Start over</button></p>
-+    <div id="rules"></div>
-+    <p class="muted">Folders and names can use {name}, {site}, {date}, {year} and {month}. The file type always stays the same.</p>
-+
-+    <h2>Your apps</h2>
-+    <p class="muted">Apps that a rule can open downloads with. They run with the file as if you opened it yourself.</p>
-+    <div class="card">
-+      <div id="apps"></div>
-+      <form class="row" id="addApp">
-+        <input class="grow" id="appName" placeholder="Name, such as 7-Zip" aria-label="Name of the app" maxlength="40" required>
-+        <button>Choose program…</button>
-+      </form>
-+    </div>
-+    <script type="module" src="settings.js"></script>
-+  </body>
-+</html>
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/file_system/settings.js
-@@ -0,0 +1,150 @@
-+// Copyright 2026 The Oxygen Browser Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+import {DEFAULT_RULES, pathFor, TYPES} from './rules.js';
-+
-+const $ = id => document.getElementById(id);
-+let rules = await oxygen.storage.get('rules') || structuredClone(DEFAULT_RULES);
-+// Like {id: 'app-1', name: '7-Zip'}.
-+const apps = await oxygen.storage.get('apps') || [];
-+
-+function element(tag, className, text = '') {
-+  return Object.assign(document.createElement(tag), {className, textContent: text});
-+}
-+
-+function saveRules() {
-+  return oxygen.storage.set('rules', rules);
-+}
-+
-+function button(label, onClick, disabled = false) {
-+  const result = element('button', 'quiet', label);
-+  result.disabled = disabled;
-+  result.addEventListener('click', onClick);
-+  return result;
-+}
-+
-+function select(options) {
-+  const result = document.createElement('select');
-+  result.append(...options.map(([key, label]) => new Option(label, key)));
-+  return result;
-+}
-+
-+function cleanSite(text) {
-+  return text.toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, '').replace(/[/?#].*$/, '');
-+}
-+
-+function move(index, by) {
-+  const [rule] = rules.splice(index, 1);
-+  rules.splice(index + by, 0, rule);
-+  saveRules();
-+  showRules();
-+}
-+
-+function createRule(rule, index) {
-+  const card = element('div', 'card rule');
-+  const example = element('span', 'example muted');
-+  const update = () => {
-+    const extension = TYPES[rule.type].extensions[0] || 'zip';
-+    example.textContent = 'Example: ' + pathFor({
-+      fileName: `${rule.contains || 'holiday'}.${extension}`,
-+      referrer: `https://${rule.site || 'example.com'}/`,
-+      url: '',
-+    }, rule);
-+  };
-+  const addField = (label, key, input) => {
-+    input.value = rule[key];
-+    input.addEventListener('change', () => {
-+      const value = input.value.trim();
-+      rule[key] = key === 'site' ? cleanSite(value) : value;
-+      input.value = rule[key];
-+      saveRules();
-+      update();
-+    });
-+    const wrapper = element('label', '', label);
-+    wrapper.append(input);
-+    card.append(wrapper);
-+  };
-+  const text = placeholder =>
-+      Object.assign(document.createElement('input'), {placeholder, maxLength: 100});
-+
-+  addField('Kind of file', 'type',
-+           select(Object.entries(TYPES).map(([key, {label}]) => [key, label])));
-+  addField('From site', 'site', text('Any'));
-+  addField('Name contains', 'contains', text('Anything'));
-+  addField('Save in', 'folder', text('Downloads folder'));
-+  addField('Name it', 'name', text('{name}'));
-+  addField('Then', 'then', select([
-+    ['', 'Nothing'],
-+    ['show', 'Show in folder'],
-+    ['open', 'Open it (pictures, media, PDF, text)'],
-+    ...apps.map(({id, name}) => [id, `Open with ${name}`]),
-+  ]));
-+
-+  const foot = element('div', 'foot');
-+  foot.append(example, button('Up', () => move(index, -1), index === 0),
-+              button('Down', () => move(index, 1), index === rules.length - 1),
-+              button('Remove', () => {
-+                rules.splice(index, 1);
-+                saveRules();
-+                showRules();
-+              }));
-+  card.append(foot);
-+  update();
-+  return card;
-+}
-+
-+function showRules() {
-+  $('rules').replaceChildren(...rules.map(createRule));
-+}
-+
-+function showApps() {
-+  $('apps').replaceChildren(...apps.map((app, index) => {
-+    const row = element('div', 'row');
-+    row.append(element('span', 'grow', app.name), button('Remove', async () => {
-+      apps.splice(index, 1);
-+      for (const rule of rules) {
-+        if (rule.then === app.id) {
-+          rule.then = '';
-+        }
-+      }
-+      await oxygen.storage.set('apps', apps);
-+      await saveRules();
-+      showApps();
-+      showRules();
-+    }));
-+    return row;
-+  }));
-+}
-+
-+$('add').addEventListener('click', () => {
-+  // First, since the rules for every picture or video would come before it.
-+  rules.unshift({type: 'any', site: '', contains: '', folder: '{site}', name: '{name}', then: ''});
-+  saveRules();
-+  showRules();
-+});
-+
-+$('reset').addEventListener('click', () => {
-+  rules = structuredClone(DEFAULT_RULES);
-+  saveRules();
-+  showRules();
-+});
-+
-+$('addApp').addEventListener('submit', async event => {
-+  event.preventDefault();
-+  const next = Math.max(0, ...apps.map(({id}) => Number(id.slice(4)))) + 1;
-+  const id = `app-${next}`;
-+  if (await oxygen.programs.pick(id)) {
-+    apps.push({id, name: $('appName').value.trim()});
-+    await oxygen.storage.set('apps', apps);
-+    $('appName').value = '';
-+    showApps();
-+    showRules();
-+  }
-+});
-+
-+oxygen.programs.folder('downloads').then(folder => {
-+  $('downloads').textContent = folder;
-+});
-+showRules();
-+showApps();
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/automata/atom.json
-@@ -0,0 +1,12 @@
-+{
-+  "format": 1,
-+  "id": "automata",
-+  "name": "Automata",
-+  "version": "1.0.0",
-+  "description": "Program the browser with blocks: when something happens, do one thing after another.",
-+  "background": "background.js",
-+  "options": "settings.html",
-+  "assets": ["blocks.js", "settings.css", "settings.js"],
-+  "permissions": ["tabs", "browser", "downloads", "theme", "storage"],
-+  "enabled_by_default": false
-+}
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/automata/background.js
-@@ -0,0 +1,122 @@
-+// Copyright 2026 The Oxygen Browser Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+import {hostOf, isDue, matchesSite, opensSite, themeFrom} from './blocks.js';
-+
-+// A rule that sets itself off again and again stops here.
-+const MAX_RUNS_PER_MINUTE = 10;
-+const recentRuns = new Map();
-+
-+const hosts = new Map();
-+const playing = new Map();
-+// The rule and tab of idle tabs that a rule already ran for.
-+const idleDone = new Set();
-+
-+const ACTIONS = {
-+  workspace: ({tab}, {name, color}) => oxygen.tabs.group(tab.id, name, color),
-+  focus: ({tab}, {name}) => oxygen.tabs.focusGroup(tab.windowId, name),
-+  mute: ({tab}) => oxygen.tabs.mute(tab.id, true),
-+  unmute: ({tab}) => oxygen.tabs.mute(tab.id, false),
-+  reading: ({tab}) => oxygen.browser.run('reading_mode', tab.id),
-+  zoom: ({tab}, {percent}) => oxygen.tabs.zoom(tab.id, percent / 100),
-+  pin: ({tab}) => oxygen.tabs.pin(tab.id, true),
-+  suspend: ({tab}) => oxygen.tabs.discard(tab.id),
-+  close: ({tab}) => oxygen.tabs.close(tab.id),
-+  open: (_, {url}) =>
-+      oxygen.tabs.open(/^https?:\/\//.test(url) ? url : `https://${url}`),
-+  color: (_, {color}) => oxygen.theme.setColors(themeFrom(color)),
-+  uncolor: () => oxygen.theme.reset(),
-+  show: ({download}) => download && oxygen.downloads.show(download.id),
-+  wait: (_, {seconds}) =>
-+      new Promise(resolve => setTimeout(resolve, seconds * 1000)),
-+};
-+
-+async function runRule(rule, context) {
-+  const now = Date.now();
-+  const recent = (recentRuns.get(rule.id) || []).filter(time => now - time < 60000);
-+  if (recent.length >= MAX_RUNS_PER_MINUTE) {
-+    return;
-+  }
-+  recentRuns.set(rule.id, [...recent, now]);
-+  // Rules without a tab of their own use the one that is open.
-+  context.tab ||= (await oxygen.tabs.query()).find(tab => tab.active);
-+  for (const block of rule.then) {
-+    try {
-+      await ACTIONS[block.type]?.(context, block);
-+    } catch (e) {
-+      // Such as a tab that is gone. The next step may still work.
-+      console.error(e);
-+    }
-+  }
-+}
-+
-+async function fire(type, fits, context = {}) {
-+  for (const rule of await oxygen.storage.get('rules') || []) {
-+    if (rule.enabled && rule.when.type === type && fits(rule.when, rule)) {
-+      runRule(rule, {...context});
-+    }
-+  }
-+}
-+
-+oxygen.tabs.onEvent((type, tab) => {
-+  if (type === 'removed') {
-+    hosts.delete(tab.id);
-+    playing.delete(tab.id);
-+    return;
-+  }
-+  if (type === 'activated') {
-+    for (const key of idleDone) {
-+      if (key.endsWith(`/${tab.id}`)) {
-+        idleDone.delete(key);
-+      }
-+    }
-+  }
-+  const host = hostOf(tab.url);
-+  const before = hosts.get(tab.id) || '';
-+  if (host && host !== before) {
-+    hosts.set(tab.id, host);
-+    fire('site_opens', ({site}) => opensSite(host, before, site), {tab});
-+  }
-+  const wasPlaying = playing.get(tab.id);
-+  playing.set(tab.id, tab.audible);
-+  if (tab.audible && !wasPlaying) {
-+    fire('tab_plays', ({site}) => matchesSite(host, site), {tab});
-+  }
-+});
-+
-+oxygen.downloads.onEvent(download => {
-+  if (download.state === 'complete') {
-+    fire('download_done', () => true, {download});
-+  }
-+});
-+
-+let lastCheck = new Date();
-+setInterval(async () => {
-+  const before = lastCheck;
-+  const now = lastCheck = new Date();
-+  fire('time', ({time}) => isDue(time, before, now));
-+
-+  const tabs = await oxygen.tabs.query();
-+  for (const tab of tabs) {
-+    fire('tab_idle', ({site, minutes}, rule) => {
-+      const key = `${rule.id}/${tab.id}`;
-+      if (tab.active || tab.discarded || idleDone.has(key) ||
-+          tab.inactiveSeconds < minutes * 60 ||
-+          !matchesSite(hostOf(tab.url), site)) {
-+        return false;
-+      }
-+      idleDone.add(key);
-+      return true;
-+    }, {tab});
-+  }
-+}, 30 * 1000);
-+
-+// Tabs that are open already don't open now.
-+for (const tab of await oxygen.tabs.query()) {
-+  if (hostOf(tab.url) && !hosts.has(tab.id)) {
-+    hosts.set(tab.id, hostOf(tab.url));
-+  }
-+  playing.set(tab.id, tab.audible);
-+}
-+fire('starts', () => true);
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/automata/blocks.js
-@@ -0,0 +1,124 @@
-+// Copyright 2026 The Oxygen Browser Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+// The blocks of Automata. Each has a label, where {key} stands for a field, and
-+// the fields with their kind and first value.
-+
-+const COLORS = ['blue', 'green', 'purple', 'orange', 'red', 'pink', 'cyan', 'yellow', 'grey'];
-+
-+export const TRIGGERS = {
-+  site_opens: {label: 'A tab opens {site}', fields: {site: {kind: 'site', value: ''}}},
-+  tab_plays: {label: 'A tab of {site} starts to play sound', fields: {site: {kind: 'site', value: ''}}},
-+  tab_idle: {
-+    label: 'A tab of {site} isn\'t used for {minutes} minutes',
-+    fields: {
-+      site: {kind: 'site', value: ''},
-+      minutes: {kind: 'number', value: 30, min: 1, max: 10080},
-+    },
-+  },
-+  download_done: {label: 'A download finishes', fields: {}},
-+  time: {label: 'It is {time}', fields: {time: {kind: 'time', value: '18:00'}}},
-+  starts: {label: 'Oxygen or Automata starts', fields: {}},
-+};
-+
-+export const ACTIONS = {
-+  workspace: {
-+    label: 'Put the tab in the workspace {name} {color}',
-+    fields: {
-+      name: {kind: 'text', value: 'Work'},
-+      color: {kind: 'choice', value: 'blue', choices: COLORS},
-+    },
-+  },
-+  focus: {label: 'Show only the workspace {name}', fields: {name: {kind: 'text', value: 'Work'}}},
-+  mute: {label: 'Mute the tab', fields: {}},
-+  unmute: {label: 'Unmute the tab', fields: {}},
-+  reading: {label: 'Open reading mode', fields: {}},
-+  zoom: {label: 'Zoom to {percent} %', fields: {percent: {kind: 'number', value: 125, min: 25, max: 500}}},
-+  pin: {label: 'Pin the tab', fields: {}},
-+  suspend: {label: 'Suspend the tab', fields: {}},
-+  close: {label: 'Close the tab', fields: {}},
-+  open: {label: 'Open {url}', fields: {url: {kind: 'url', value: ''}}},
-+  color: {label: 'Color the browser {color}', fields: {color: {kind: 'color', value: '#1d2f26'}}},
-+  uncolor: {label: 'Remove the color', fields: {}},
-+  show: {label: 'Show the download in its folder', fields: {}},
-+  wait: {label: 'Wait {seconds} seconds', fields: {seconds: {kind: 'number', value: 5, min: 1, max: 3600}}},
-+};
-+
-+// A block as it is saved: its type and the values of its fields.
-+export function createBlock(definitions, type) {
-+  const block = {type};
-+  for (const [key, {value}] of Object.entries(definitions[type].fields)) {
-+    block[key] = value;
-+  }
-+  return block;
-+}
-+
-+export function hostOf(url) {
-+  try {
-+    const {protocol, hostname} = new URL(url);
-+    return protocol === 'http:' || protocol === 'https:' ? hostname : '';
-+  } catch {
-+    return '';
-+  }
-+}
-+
-+// An empty site means every site.
-+export function matchesSite(host, site) {
-+  return !!host && (!site || host === site || host.endsWith('.' + site));
-+}
-+
-+// Whether a tab that went from one host to another opened `site`. Going from
-+// one page of a site to the next doesn't open it again.
-+export function opensSite(host, before, site) {
-+  return host !== before && matchesSite(host, site) &&
-+      !(site && matchesSite(before, site));
-+}
-+
-+// Whether `time`, like "18:00", came between two moments.
-+export function isDue(time, before, now) {
-+  const [hours, minutes] = time.split(':').map(Number);
-+  const due = new Date(now);
-+  due.setHours(hours, minutes, 0, 0);
-+  if (due > now) {
-+    // The check before may have been before midnight.
-+    due.setDate(due.getDate() - 1);
-+  }
-+  return due > before;
-+}
-+
-+// Colors for the whole browser from one.
-+export function themeFrom(color) {
-+  const channels = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16));
-+  const [r, g, b] = channels.map(value => {
-+    const part = value / 255;
-+    return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
-+  });
-+  // From here on, light text is easier to read than dark text.
-+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-+  const isDark = luminance < 0.18;
-+  const mix = (target, part) => '#' + channels.map(value => {
-+    return Math.round(value + (target - value) * part).toString(16).padStart(2, '0');
-+  }).join('');
-+  const text = isDark ? '#ffffff' : '#0b0d10';
-+  // Away from the text's brightness, unless there is plenty of contrast.
-+  const shade = part => !isDark        ? mix(255, part * 5) :
-+                        luminance < 0.05 ? mix(255, part) :
-+                                           mix(0, part * 2);
-+  return {
-+    frame: color,
-+    frame_inactive: color,
-+    tab_inactive: color,
-+    omnibox: color,
-+    toolbar: shade(0.08),
-+    ntp_background: shade(0.12),
-+    accent: isDark ? mix(255, 0.6) : text,
-+    toolbar_text: text,
-+    toolbar_icon: text,
-+    tab_text: text,
-+    tab_inactive_text: text,
-+    omnibox_text: text,
-+    bookmarks_text: text,
-+    ntp_text: text,
-+  };
-+}
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/automata/settings.html
-@@ -0,0 +1,17 @@
-+<!doctype html>
-+<html lang="en">
-+  <head>
-+    <meta charset="utf-8">
-+    <title>Automata</title>
-+    <link rel="stylesheet" href="/_oxygen/page.css">
-+    <link rel="stylesheet" href="settings.css">
-+  </head>
-+  <body>
-+    <h1>Automata</h1>
-+    <p class="muted">When something happens, the blocks below it run from top to bottom. Drag blocks to reorder them. Workspaces are tab groups.</p>
-+    <p><button id="add" class="primary">New automation</button></p>
-+    <div id="rules"></div>
-+    <p id="empty" class="muted" hidden>For example: when a tab opens a news site, put it in a workspace, mute it and open reading mode.</p>
-+    <script type="module" src="settings.js"></script>
-+  </body>
-+</html>
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/automata/settings.js
-@@ -0,0 +1,198 @@
-+// Copyright 2026 The Oxygen Browser Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+import {ACTIONS, createBlock, TRIGGERS} from './blocks.js';
-+
-+const $ = id => document.getElementById(id);
-+const rules = await oxygen.storage.get('rules') || [];
-+
-+function element(tag, className, text = '') {
-+  return Object.assign(document.createElement(tag), {className, textContent: text});
-+}
-+
-+function save() {
-+  return oxygen.storage.set('rules', rules);
-+}
-+
-+// Saves and draws the blocks again.
-+function update() {
-+  save();
-+  show();
-+}
-+
-+function cleanSite(text) {
-+  return text.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, '').replace(/[/?#].*$/, '');
-+}
-+
-+function createField(block, key, field) {
-+  let input;
-+  if (field.kind === 'choice') {
-+    input = document.createElement('select');
-+    input.append(...field.choices.map(choice => new Option(choice, choice)));
-+  } else {
-+    input = document.createElement('input');
-+    input.type = ['number', 'time', 'color'].includes(field.kind) ? field.kind : 'text';
-+    input.placeholder = {site: 'any site', url: 'example.com'}[field.kind] || '';
-+    if (field.kind === 'number') {
-+      Object.assign(input, {min: field.min, max: field.max});
-+    }
-+  }
-+  input.setAttribute('aria-label', key);
-+  input.value = block[key];
-+  input.addEventListener('change', () => {
-+    if (field.kind === 'number') {
-+      const number = Math.round(Number(input.value)) || field.value;
-+      block[key] = Math.min(field.max, Math.max(field.min, number));
-+    } else if (field.kind === 'site') {
-+      block[key] = cleanSite(input.value);
-+    } else {
-+      block[key] = input.value.trim() || field.value;
-+    }
-+    input.value = block[key];
-+    save();
-+  });
-+  return input;
-+}
-+
-+// The words of a block's label, with inputs where its fields are.
-+function fillBlock(node, block, definitions) {
-+  const {label, fields} = definitions[block.type];
-+  for (const part of label.split(/(\{\w+\})/)) {
-+    const key = /^\{(\w+)\}$/.exec(part)?.[1];
-+    if (key) {
-+      node.append(createField(block, key, fields[key]));
-+    } else if (part.trim()) {
-+      node.append(element('span', '', part.trim()));
-+    }
-+  }
-+}
-+
-+// A menu of blocks. Its first entry only says what the menu is for.
-+function createMenu(title, definitions, onPick) {
-+  const menu = element('select', 'menu');
-+  menu.setAttribute('aria-label', title);
-+  menu.append(new Option(title, ''));
-+  for (const [type, {label}] of Object.entries(definitions)) {
-+    menu.append(new Option(label.replace(/\{\w+\}/g, '…'), type));
-+  }
-+  menu.addEventListener('change', () => onPick(menu.value));
-+  return menu;
-+}
-+
-+function createButton(label, name, onClick, disabled = false) {
-+  const button = element('button', '', label);
-+  button.setAttribute('aria-label', name);
-+  button.disabled = disabled;
-+  button.addEventListener('click', onClick);
-+  return button;
-+}
-+
-+let dragged = null;
-+
-+function createAction(rule, block, index) {
-+  const node = element('div', 'block');
-+  node.draggable = true;
-+  node.append(element('span', 'word', 'Then'));
-+  fillBlock(node, block, ACTIONS);
-+  const move = (from, to) => {
-+    const [moved] = rule.then.splice(from, 1);
-+    rule.then.splice(to, 0, moved);
-+    update();
-+  };
-+  node.append(
-+      createButton('↑', 'Move up', () => move(index, index - 1), index === 0),
-+      createButton('↓', 'Move down', () => move(index, index + 1),
-+                   index === rule.then.length - 1),
-+      createButton('×', 'Remove', () => {
-+        rule.then.splice(index, 1);
-+        update();
-+      }));
-+
-+  node.addEventListener('dragstart', () => {
-+    dragged = {rule, index};
-+  });
-+  node.addEventListener('dragend', () => {
-+    dragged = null;
-+  });
-+  node.addEventListener('dragover', event => {
-+    if (dragged?.rule === rule) {
-+      event.preventDefault();
-+      node.classList.add('over');
-+    }
-+  });
-+  node.addEventListener('dragleave', () => node.classList.remove('over'));
-+  node.addEventListener('drop', event => {
-+    event.preventDefault();
-+    if (dragged?.rule === rule) {
-+      move(dragged.index, index);
-+    }
-+  });
-+  return node;
-+}
-+
-+function createRule(rule) {
-+  const card = element('div', 'card rule');
-+  card.classList.toggle('off', !rule.enabled);
-+
-+  const name = Object.assign(document.createElement('input'),
-+                             {value: rule.name, maxLength: 60});
-+  name.setAttribute('aria-label', 'Name');
-+  name.addEventListener('change', () => {
-+    rule.name = name.value;
-+    save();
-+  });
-+  const remove = element('button', 'quiet', 'Delete');
-+  remove.addEventListener('click', () => {
-+    rules.splice(rules.indexOf(rule), 1);
-+    update();
-+  });
-+  const toggle = Object.assign(document.createElement('input'),
-+                               {type: 'checkbox', checked: rule.enabled});
-+  toggle.setAttribute('aria-label', 'On');
-+  toggle.addEventListener('change', () => {
-+    rule.enabled = toggle.checked;
-+    card.classList.toggle('off', !rule.enabled);
-+    save();
-+  });
-+  const head = element('div', 'head');
-+  head.append(name, remove, toggle);
-+
-+  const when = element('div', 'block when');
-+  when.append(element('span', 'word', 'When'));
-+  fillBlock(when, rule.when, TRIGGERS);
-+  when.append(createMenu('Change', TRIGGERS, type => {
-+    rule.when = createBlock(TRIGGERS, type);
-+    update();
-+  }));
-+
-+  const flow = element('div', 'flow');
-+  flow.append(when);
-+  rule.then.forEach((block, index) => {
-+    flow.append(element('div', 'link'), createAction(rule, block, index));
-+  });
-+  flow.append(element('div', 'link'), createMenu('Add a block', ACTIONS, type => {
-+    rule.then.push(createBlock(ACTIONS, type));
-+    update();
-+  }));
-+  card.append(head, flow);
-+  return card;
-+}
-+
-+function show() {
-+  $('rules').replaceChildren(...rules.map(createRule));
-+  $('empty').hidden = rules.length > 0;
-+}
-+
-+$('add').addEventListener('click', () => {
-+  rules.unshift({
-+    id: crypto.randomUUID(),
-+    name: 'New automation',
-+    enabled: true,
-+    when: createBlock(TRIGGERS, 'site_opens'),
-+    then: [],
-+  });
-+  update();
-+});
-+
-+show();
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/automata/settings.css
-@@ -0,0 +1,35 @@
-+.rule { padding: 18px; }
-+.rule.off .flow { opacity: 0.5; }
-+
-+.head { align-items: center; display: flex; gap: 12px; margin-bottom: 14px; }
-+.head input:not([type="checkbox"]) {
-+  background: none;
-+  border-color: transparent;
-+  flex: 1;
-+  font-size: 16px;
-+  font-weight: 600;
-+  min-width: 0;
-+  padding-inline: 0;
-+}
-+
-+.flow { display: grid; justify-items: start; }
-+.block {
-+  align-items: center;
-+  background: var(--ox-bg);
-+  border: 1px solid var(--ox-hairline);
-+  border-inline-start: 4px solid var(--ox-accent);
-+  border-radius: 10px;
-+  display: flex;
-+  flex-wrap: wrap;
-+  gap: 6px 8px;
-+  max-width: 100%;
-+  padding: 8px 10px;
-+}
-+.block.when { border-inline-start-color: #D08A2E; }
-+.block[draggable="true"] { cursor: grab; }
-+.block.over { border-color: var(--ox-accent); }
-+.block input:not([type]), .block input[type="text"] { width: 150px; }
-+.block button { border: 0; color: var(--ox-ink-2); padding: 2px 6px; }
-+.word { color: var(--ox-ink-2); font-size: 12px; font-weight: 600; }
-+.link { background: var(--ox-hairline); height: 14px; margin-inline-start: 22px; width: 2px; }
-+select.menu { border-style: dashed; color: var(--ox-ink-2); }
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/youtube_downloader/atom.json
-@@ -0,0 +1,37 @@
-+{
-+  "format": 1,
-+  "id": "youtube-downloader",
-+  "name": "YouTube Downloader",
-+  "version": "1.0.0",
-+  "description": "Adds a download button to YouTube videos. The first time, it downloads yt-dlp, ffmpeg and deno (about 190 MB).",
-+  "scripts": [
-+    {"file": "page.js", "sites": ["www.youtube.com"], "run_at": "document_end"}
-+  ],
-+  "styles": [
-+    {"file": "page.css", "sites": ["www.youtube.com"]}
-+  ],
-+  "background": "background.js",
-+  "permissions": ["programs"],
-+  "programs": [
-+    {
-+      "name": "yt-dlp",
-+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe",
-+      "sha256": "4ECF269CF8D492DF9A1E5C8B52658A2B531BB18CB7739045229707FA3D8C76B6"
-+    },
-+    {
-+      "name": "deno",
-+      "url": "https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-pc-windows-msvc.zip",
-+      "sha256": "EFDEB5D780FABA02B4AF2DDDAAAE6B360C188F97F0E43774DF56E0240B7AEADE",
-+      "extract": "deno.exe",
-+      "file_sha256": "0C4AF03C7512CD49FB3133539A75D4DF13359EA4DC60FBF0029C8303EC061B88"
-+    },
-+    {
-+      "name": "ffmpeg",
-+      "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
-+      "sha256": "B9BBBB3ACECE000CBEEC994F856649354E52C773807841E78908374B24D658FD",
-+      "extract": "ffmpeg-9.1-essentials_build/bin/ffmpeg.exe",
-+      "file_sha256": "ED8F66CB877087A96F5BBB40A2944F0E764F2AD8870D5CB647360D912E62BC07"
-+    }
-+  ],
-+  "enabled_by_default": false
-+}
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/youtube_downloader/background.js
-@@ -0,0 +1,127 @@
-+// Copyright 2026 The Oxygen Browser Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+// Runs yt-dlp for the button that page.js adds. Pages only choose a video and
-+// one of these formats, never arguments.
-+// Among equally sharp videos, MP4 plays in more apps.
-+const video = sort => ['-f', 'bv*+ba/b', '-S', sort, '--merge-output-format', 'mp4/mkv'];
-+const FORMATS = {
-+  best: video('res,fps,ext:mp4:m4a'),
-+  1080: video('res:1080,fps,ext:mp4:m4a'),
-+  720: video('res:720,fps,ext:mp4:m4a'),
-+  audio: ['-f', 'ba[ext=m4a]/ba/b', '-x', '--audio-format', 'm4a'],
-+  mp3: ['-f', 'ba/b', '-x', '--audio-format', 'mp3', '--audio-quality', '0'],
-+};
-+
-+// In MB, for the progress of the first download.
-+const PROGRAMS = {'yt-dlp': 23, 'deno': 42, 'ffmpeg': 114};
-+
-+// By video id: {state, percent, text, file, runId}. state is preparing,
-+// downloading, finishing, done, failed or cancelled.
-+const jobs = new Map();
-+
-+async function prepare(job) {
-+  const total = Object.values(PROGRAMS).reduce((sum, size) => sum + size);
-+  const received = {};
-+  const paths = {};
-+  for (const name of Object.keys(PROGRAMS)) {
-+    paths[name] = await oxygen.programs.prepare(name, bytes => {
-+      received[name] = bytes / 2 ** 20;
-+      const sum = Object.values(received).reduce((a, b) => a + b, 0);
-+      job.percent = Math.min(99, Math.round(100 * sum / total));
-+    });
-+    received[name] = PROGRAMS[name];
-+  }
-+  return paths;
-+}
-+
-+// Video and sound come one after the other, each with its own progress.
-+function readLine(job, line) {
-+  if (line.startsWith('OXY|')) {
-+    const [, received, total, estimate] = line.split('|').map(Number);
-+    const size = total || estimate;
-+    job.state = 'downloading';
-+    job.percent = size ? Math.min(100, Math.round(100 * received / size)) : 0;
-+  } else if (line.startsWith('OXYFILE|')) {
-+    job.file = line.slice('OXYFILE|'.length);
-+  } else if (/^\[(Merger|ExtractAudio|VideoConvertor)\]/.test(line)) {
-+    job.state = 'finishing';
-+  } else if (line.startsWith('ERROR:')) {
-+    job.text = line.slice('ERROR:'.length).replace(/^\s*\[\w+\]\s*[\w-]{11}:\s*/, '').trim();
-+  }
-+}
-+
-+async function download(video, format, job) {
-+  try {
-+    const paths = await prepare(job);
-+    const folder = await oxygen.programs.folder('downloads');
-+    const data = await oxygen.programs.folder('data');
-+    if (job.state === 'cancelled') {
-+      return;
-+    }
-+    job.state = 'downloading';
-+    job.percent = 0;
-+    const {id, exit} = await oxygen.programs.run('yt-dlp', [
-+      '--ignore-config', '--no-plugin-dirs', '--no-playlist', '--newline',
-+      '--cache-dir', `${data}\\cache`,
-+      '--js-runtimes', `deno:${paths.deno}`,
-+      '--ffmpeg-location', paths.ffmpeg,
-+      '--windows-filenames', '--no-mtime', '--progress', '--no-simulate',
-+      '--progress-template',
-+      'download:OXY|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s',
-+      '--print', 'after_move:OXYFILE|%(filepath)s',
-+      ...FORMATS[format],
-+      '-P', folder, '-o', '%(title).150B [%(id)s].%(ext)s',
-+      '--', `https://www.youtube.com/watch?v=${video}`,
-+    ], {folder: 'data', onOutput: line => readLine(job, line)});
-+    job.runId = id;
-+    if (job.state === 'cancelled') {
-+      oxygen.programs.stop(id);
-+    }
-+    const code = await exit;
-+    if (job.state !== 'cancelled') {
-+      job.state = code === 0 && job.file ? 'done' : 'failed';
-+    }
-+  } catch (e) {
-+    console.error(e);
-+    job.state = 'failed';
-+    job.text = e.message;
-+  }
-+}
-+
-+const isRunning = job => job && !['done', 'failed', 'cancelled'].includes(job.state);
-+
-+function describe(job) {
-+  return job ? {state: job.state, percent: job.percent, text: job.text || ''} : null;
-+}
-+
-+oxygen.pages.onMessage(({type, video, format}) => {
-+  if (!/^[\w-]{11}$/.test(video)) {
-+    return null;
-+  }
-+  let job = jobs.get(video);
-+  switch (type) {
-+    case 'start':
-+      if (Object.hasOwn(FORMATS, format) && !isRunning(job)) {
-+        job = {state: 'preparing', percent: 0};
-+        jobs.set(video, job);
-+        download(video, format, job);
-+      }
-+      break;
-+    case 'cancel':
-+      if (isRunning(job)) {
-+        job.state = 'cancelled';
-+        if (job.runId) {
-+          oxygen.programs.stop(job.runId);
-+        }
-+      }
-+      break;
-+    case 'show':
-+      if (job?.file) {
-+        oxygen.programs.showFile(job.file);
-+      }
-+      break;
-+  }
-+  return describe(job);
-+});
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/youtube_downloader/page.js
-@@ -0,0 +1,146 @@
-+// Copyright 2026 The Oxygen Browser Authors
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+
-+// A download button next to "Like" and "Share". It runs in a world of its own,
-+// so YouTube's scripts can't use it: only real clicks count.
-+
-+const CHOICES = [
-+  ['best', 'Best video'],
-+  ['1080', 'Video, 1080p'],
-+  ['720', 'Video, 720p'],
-+  ['audio', 'Sound only'],
-+  ['mp3', 'Sound only, MP3'],
-+];
-+
-+const root = Object.assign(document.createElement('div'), {id: 'oxygen-download'});
-+const button = Object.assign(document.createElement('button'), {type: 'button'});
-+const label = document.createElement('span');
-+const bar = Object.assign(document.createElement('span'), {className: 'bar'});
-+const menu = Object.assign(document.createElement('div'), {className: 'menu', popover: 'auto'});
-+button.append(bar, label);
-+button.setAttribute('aria-haspopup', 'true');
-+root.append(button, menu);
-+
-+let job = null;
-+let timer = 0;
-+
-+function currentVideo() {
-+  const id = new URLSearchParams(location.search).get('v');
-+  return location.pathname === '/watch' && /^[\w-]{11}$/.test(id || '') ? id : '';
-+}
-+
-+const isRunning = () =>
-+    !!job && ['preparing', 'downloading', 'finishing'].includes(job.state);
-+
-+function show() {
-+  const percent = job?.percent || 0;
-+  switch (job?.state) {
-+    case 'preparing':
-+      label.textContent = `Getting ready ${percent}%`;
-+      break;
-+    case 'downloading':
-+      label.textContent = `${percent}%`;
-+      break;
-+    case 'finishing':
-+      label.textContent = 'Finishing…';
-+      break;
-+    case 'done':
-+      label.textContent = 'Show file';
-+      break;
-+    case 'failed':
-+      label.textContent = 'Try again';
-+      break;
-+    default:
-+      label.textContent = 'Download';
-+  }
-+  button.title = job?.state === 'failed' ? job.text :
-+                 isRunning()             ? 'Click to cancel' :
-+                                           'Download with yt-dlp';
-+  bar.style.width = isRunning() ? `${percent}%` : '0';
-+}
-+
-+async function send(message) {
-+  const video = currentVideo();
-+  if (!video) {
-+    return;
-+  }
-+  const answer = await oxygen.sendMessage({...message, video});
-+  if (video !== currentVideo()) {
-+    return;
-+  }
-+  job = answer;
-+  show();
-+  clearTimeout(timer);
-+  if (isRunning()) {
-+    timer = setTimeout(() => send({type: 'status'}), 500);
-+  }
-+}
-+
-+for (const [format, text] of CHOICES) {
-+  const choice = Object.assign(document.createElement('button'), {type: 'button', textContent: text});
-+  choice.addEventListener('click', event => {
-+    if (event.isTrusted) {
-+      menu.hidePopover();
-+      send({type: 'start', format});
-+    }
-+  });
-+  menu.append(choice);
-+}
-+
-+button.addEventListener('click', event => {
-+  if (!event.isTrusted) {
-+    return;
-+  }
-+  if (isRunning()) {
-+    send({type: 'cancel'});
-+  } else if (job?.state === 'done') {
-+    send({type: 'show'});
-+    // The next click offers the formats again.
-+    job = null;
-+    setTimeout(show, 2000);
-+  } else {
-+    menu.togglePopover({source: button});
-+  }
-+});
-+menu.addEventListener('toggle', event => {
-+  button.setAttribute('aria-expanded', String(event.newState === 'open'));
-+});
-+
-+// YouTube builds the row late and again for each video.
-+function place() {
-+  if (!currentVideo() || root.isConnected) {
-+    return;
-+  }
-+  const row = document.querySelector('ytd-watch-metadata #top-level-buttons-computed');
-+  row?.after(root);
-+}
-+
-+let lastVideo = '';
-+function update() {
-+  place();
-+  const video = currentVideo();
-+  if (video !== lastVideo) {
-+    lastVideo = video;
-+    job = null;
-+    if (menu.matches(':popover-open')) {
-+      menu.hidePopover();
-+    }
-+    show();
-+    send({type: 'status'});
-+  }
-+}
-+
-+let scheduled = false;
-+new MutationObserver(() => {
-+  if (!scheduled) {
-+    scheduled = true;
-+    setTimeout(() => {
-+      scheduled = false;
-+      update();
-+    }, 250);
-+  }
-+}).observe(document.documentElement, {childList: true, subtree: true});
-+document.addEventListener('yt-navigate-finish', update);
-+show();
-+update();
---- /dev/null
-+++ b/chrome/browser/oxygen/atoms/builtin/youtube_downloader/page.css
-@@ -0,0 +1,62 @@
-+/* In YouTube's own style, in its light and dark theme. */
-+#oxygen-download {
-+  --oxygen-ink: #0f0f0f;
-+  --oxygen-chip: rgba(0, 0, 0, 0.05);
-+  --oxygen-hover: rgba(0, 0, 0, 0.1);
-+  --oxygen-menu: #fff;
-+  flex-shrink: 0;
-+  margin-inline-start: 8px;
-+}
-+html[dark] #oxygen-download {
-+  --oxygen-ink: #f1f1f1;
-+  --oxygen-chip: rgba(255, 255, 255, 0.1);
-+  --oxygen-hover: rgba(255, 255, 255, 0.2);
-+  --oxygen-menu: #282828;
-+}
-+#oxygen-download button {
-+  background: none;
-+  border: 0;
-+  color: var(--oxygen-ink);
-+  cursor: pointer;
-+  font: 500 14px/36px Roboto, Arial, sans-serif;
-+  padding: 0 16px;
-+}
-+#oxygen-download > button {
-+  anchor-name: --oxygen-download;
-+  background: var(--oxygen-chip);
-+  border-radius: 18px;
-+  height: 36px;
-+  min-width: 96px;
-+  overflow: hidden;
-+  position: relative;
-+}
-+#oxygen-download button:hover { background: var(--oxygen-hover); }
-+#oxygen-download button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
-+#oxygen-download > button > span { position: relative; }
-+#oxygen-download > button > .bar {
-+  background: var(--oxygen-hover);
-+  inset: 0 auto 0 0;
-+  position: absolute;
-+  transition: width 400ms;
-+  width: 0;
-+}
-+/* In the top layer, so that the row can't cut it off. */
-+#oxygen-download .menu {
-+  background: var(--oxygen-menu);
-+  border: 0;
-+  border-radius: 12px;
-+  box-shadow: 0 4px 32px rgba(0, 0, 0, 0.2);
-+  inset: auto;
-+  margin: 6px 0;
-+  min-width: 180px;
-+  padding: 8px 0;
-+  position-anchor: --oxygen-download;
-+  position-area: block-end span-inline-start;
-+  position-try-fallbacks: flip-block, flip-inline;
-+}
-+#oxygen-download .menu button {
-+  display: block;
-+  font-weight: 400;
-+  text-align: start;
-+  width: 100%;
-+}
 --- a/chrome/browser/resources/oxygen_menu/oxygen_menu.html
 +++ b/chrome/browser/resources/oxygen_menu/oxygen_menu.html
 @@ -458,6 +458,10 @@
@@ -11448,3 +10195,779 @@
  void OxygenMenuPageHandler::ShowUI() {
    if (auto embedder = controller_->embedder()) {
      embedder->ShowUI();
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_catalog.h
+@@ -0,0 +1,71 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_ATOMS_ATOM_CATALOG_H_
++#define CHROME_BROWSER_OXYGEN_ATOMS_ATOM_CATALOG_H_
++
++#include <map>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "base/types/expected.h"
++#include "chrome/browser/oxygen/atoms/atom_manifest.h"
++#include "chrome/browser/oxygen/atoms/atom_package.h"
++
++namespace oxygen::atoms {
++
++// Signs the official Atoms and their catalog, which come from
++// https://github.com/JonaPoka/Oxygen-Atoms. The private half never leaves its
++// keeper, so that somebody who takes over the repository can't publish Atoms.
++// Printed by tools/signing_key.py there.
++inline constexpr PublicKey kOfficialKey = {
++    0xba, 0xf6, 0x7e, 0xa3, 0x87, 0xed, 0xe2, 0xb6, 0x4b, 0xe7, 0x8a,
++    0x14, 0x9b, 0xa1, 0x8e, 0x33, 0x57, 0x59, 0x11, 0x4d, 0x51, 0xe7,
++    0xc6, 0x28, 0x14, 0x0d, 0x75, 0x8e, 0xa4, 0x8d, 0x56, 0xc0};
++
++// What this browser offers to Atoms: the `oxygen` interface and the keys of
++// atom.json. Raise it with every addition, so that older browsers don't get
++// Atoms that need more.
++inline constexpr int kAtomApi = 1;
++
++// The largest catalog that is read.
++inline constexpr size_t kMaxCatalogSize = 1024 * 1024;
++
++// A file next to the catalog.
++struct CatalogFile {
++  std::string name;
++  // Uppercase hex.
++  std::string sha256;
++};
++
++struct CatalogEntry {
++  std::string id;
++  std::string name;
++  std::string version;
++  std::string description;
++  std::vector<Permission> permissions;
++  CatalogFile package;
++  // Without a name if the Atom has none.
++  CatalogFile icon;
++  CatalogFile banner;
++};
++
++struct Catalog {
++  // Grows with every release.
++  int serial = 0;
++  // By id. Only Atoms that this browser can run.
++  std::map<std::string, CatalogEntry> atoms;
++};
++
++// Reads catalog.json after checking that `key` signed it.
++base::expected<Catalog, std::string> ParseCatalog(std::string_view contents,
++                                                  const PublicKey& key);
++
++// Whether the version `a` is newer than `b`. Both as in atom.json.
++bool IsNewerVersion(std::string_view a, std::string_view b);
++
++}  // namespace oxygen::atoms
++
++#endif  // CHROME_BROWSER_OXYGEN_ATOMS_ATOM_CATALOG_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_catalog.cc
+@@ -0,0 +1,144 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/atoms/atom_catalog.h"
++
++#include <algorithm>
++#include <array>
++#include <optional>
++#include <utility>
++
++#include "base/base64.h"
++#include "base/json/json_reader.h"
++#include "base/strings/string_util.h"
++#include "base/values.h"
++#include "base/version.h"
++#include "third_party/boringssl/src/include/openssl/curve25519.h"
++
++namespace oxygen::atoms {
++
++namespace {
++
++// Signed together with the catalog, so that a signature for something else
++// can't be used here.
++constexpr std::string_view kSignedPrefix("OxygenAtomCatalog/1\0", 20);
++
++bool IsValidFileName(std::string_view name,
++                     std::initializer_list<std::string_view> extensions) {
++  return name.size() <= 128 && !name.starts_with('.') &&
++         std::ranges::all_of(name,
++                             [](char c) {
++                               return base::IsAsciiLower(c) ||
++                                      base::IsAsciiDigit(c) || c == '-' ||
++                                      c == '.';
++                             }) &&
++         std::ranges::any_of(extensions, [&](std::string_view extension) {
++           return name.size() > extension.size() && name.ends_with(extension);
++         });
++}
++
++std::optional<CatalogFile> ReadFile(
++    const base::DictValue& entry,
++    std::string_view key,
++    std::initializer_list<std::string_view> extensions) {
++  const base::DictValue* file = entry.FindDict(key);
++  const std::string* name = file ? file->FindString("file") : nullptr;
++  const std::string* sha256 = file ? file->FindString("sha256") : nullptr;
++  if (!name || !sha256 || sha256->size() != 64 ||
++      !IsValidFileName(*name, extensions)) {
++    return std::nullopt;
++  }
++  return CatalogFile{*name, *sha256};
++}
++
++// Returns nullopt for Atoms that this browser can't run. What a newer catalog
++// may add doesn't make the rest unreadable.
++std::optional<CatalogEntry> ReadEntry(const base::DictValue& dict) {
++  CatalogEntry entry;
++  const std::string* id = dict.FindString("id");
++  const std::string* name = dict.FindString("name");
++  const std::string* version = dict.FindString("version");
++  const std::string* description = dict.FindString("description");
++  const base::ListValue* permissions = dict.FindList("permissions");
++  std::optional<CatalogFile> package = ReadFile(dict, "package", {".oxatom"});
++  if (dict.FindInt("api").value_or(kAtomApi + 1) > kAtomApi || !id ||
++      !IsValidAtomId(*id) || !name || !version ||
++      !base::Version(*version).IsValid() || !package) {
++    return std::nullopt;
++  }
++  entry.id = *id;
++  entry.name = *name;
++  entry.version = *version;
++  entry.description = description ? *description : std::string();
++  if (permissions) {
++    for (const base::Value& value : *permissions) {
++      const std::optional<Permission> permission =
++          value.is_string() ? FindPermission(value.GetString()) : std::nullopt;
++      if (!permission) {
++        return std::nullopt;
++      }
++      entry.permissions.push_back(*permission);
++    }
++  }
++  entry.package = *std::move(package);
++  entry.icon = ReadFile(dict, "icon", {".png", ".webp"}).value_or(CatalogFile());
++  entry.banner = ReadFile(dict, "banner", {".png", ".webp"}).value_or(CatalogFile());
++  return entry;
++}
++
++}  // namespace
++
++base::expected<Catalog, std::string> ParseCatalog(std::string_view contents,
++                                                  const PublicKey& key) {
++  std::optional<base::DictValue> signed_catalog =
++      base::JSONReader::ReadDict(contents, base::JSON_PARSE_RFC);
++  const std::string* text =
++      signed_catalog ? signed_catalog->FindString("catalog") : nullptr;
++  const std::string* signature_text =
++      signed_catalog ? signed_catalog->FindString("signature") : nullptr;
++  if (!text || !signature_text ||
++      signed_catalog->FindInt("oxygen_atom_catalog") != 1) {
++    return base::unexpected("The list of Atoms can't be read.");
++  }
++  const std::optional<std::vector<uint8_t>> signature =
++      base::Base64Decode(*signature_text);
++  const std::string message = std::string(kSignedPrefix) + *text;
++  if (!signature || signature->size() != ED25519_SIGNATURE_LEN ||
++      !ED25519_verify(reinterpret_cast<const uint8_t*>(message.data()),
++                      message.size(), signature->data(), key.data())) {
++    return base::unexpected("The signature of the list of Atoms is wrong.");
++  }
++  // Signed, so only its maker can have made a mistake from here on.
++  const std::optional<base::DictValue> dict =
++      base::JSONReader::ReadDict(*text, base::JSON_PARSE_RFC);
++  const base::ListValue* atoms = dict ? dict->FindList("atoms") : nullptr;
++  const std::optional<int> serial = dict ? dict->FindInt("serial") : std::nullopt;
++  if (!atoms || !serial || *serial < 1) {
++    return base::unexpected("The list of Atoms can't be read.");
++  }
++  Catalog catalog;
++  catalog.serial = *serial;
++  for (const base::Value& value : *atoms) {
++    std::optional<CatalogEntry> entry =
++        value.is_dict() ? ReadEntry(value.GetDict()) : std::nullopt;
++    if (!entry) {
++      continue;
++    }
++    // Several versions may be listed for browsers of different ages.
++    const auto it = catalog.atoms.find(entry->id);
++    if (it == catalog.atoms.end() ||
++        IsNewerVersion(entry->version, it->second.version)) {
++      catalog.atoms.insert_or_assign(entry->id, *std::move(entry));
++    }
++  }
++  return catalog;
++}
++
++bool IsNewerVersion(std::string_view a, std::string_view b) {
++  const base::Version version_a(a), version_b(b);
++  return version_a.IsValid() &&
++         (!version_b.IsValid() || version_a.CompareTo(version_b) > 0);
++}
++
++}  // namespace oxygen::atoms
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_updater.h
+@@ -0,0 +1,119 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_ATOMS_ATOM_UPDATER_H_
++#define CHROME_BROWSER_OXYGEN_ATOMS_ATOM_UPDATER_H_
++
++#include <map>
++#include <memory>
++#include <optional>
++#include <set>
++#include <string>
++
++#include "base/callback_list.h"
++#include "base/functional/callback.h"
++#include "base/memory/raw_ref.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/timer/timer.h"
++#include "chrome/browser/oxygen/atoms/atom_catalog.h"
++#include "chrome/browser/oxygen/atoms/atom_service.h"
++#include "url/gurl.h"
++
++class PrefService;
++
++namespace network {
++class SharedURLLoaderFactory;
++class SimpleURLLoader;
++}  // namespace network
++
++namespace oxygen::atoms {
++
++// Where the official Atoms are.
++inline constexpr char kOfficialAtomsUrl[] =
++    "https://jonapoka.github.io/Oxygen-Atoms/atoms/";
++
++// Downloads the official Atoms that the user switched on, and their updates.
++//
++// Once a day it gets the whole catalog, so that the server doesn't learn which
++// Atoms are on, and then only the files that changed. Nothing is sent but the
++// request itself. Everything must be signed with the official key, and neither
++// the catalog nor an Atom ever goes back to an older version. An update that
++// asks for more than the version before waits for the user.
++class AtomUpdater {
++ public:
++  AtomUpdater(PrefService& prefs,
++              AtomService& service,
++              scoped_refptr<network::SharedURLLoaderFactory> loader_factory,
++              const GURL& url,
++              const PublicKey& key = kOfficialKey);
++  AtomUpdater(const AtomUpdater&) = delete;
++  AtomUpdater& operator=(const AtomUpdater&) = delete;
++  ~AtomUpdater();
++
++  // Begins the daily checks.
++  void Start();
++
++  // The catalog as last seen, which may be empty.
++  const Catalog& catalog() const { return catalog_; }
++
++  using DoneCallback = base::OnceCallback<void(std::string error)>;
++  // Gets the catalog and installs updates now.
++  void CheckNow(DoneCallback done);
++  // Gets the catalog if it is older than an hour, for the Atoms page.
++  void RefreshCatalog();
++
++  // Downloads an Atom that isn't on this PC. Call SetEnabled() after it.
++  void Install(const std::string& id, DoneCallback done);
++
++  // The version of an update that asks for more and waits for the user.
++  std::string GetWaitingUpdate(const std::string& id) const;
++  // Downloads that update, to be shown and then approved.
++  void InspectUpdate(const std::string& id, AtomService::InspectCallback callback);
++
++  enum class Image { kIcon, kBanner };
++  // The bytes of a picture from the Atom or the catalog, empty if there is none.
++  void GetImage(const std::string& id,
++                Image image,
++                base::OnceCallback<void(std::string)> callback);
++
++  base::CallbackListSubscription AddObserver(base::RepeatingClosure callback);
++
++ private:
++  using FileCallback = base::OnceCallback<void(std::optional<std::string>)>;
++
++  void CheckIfDue();
++  // Whether an Atom that is switched on isn't on this PC.
++  bool IsAnyMissing() const;
++  void FetchCatalog(DoneCallback done);
++  void OnCatalog(DoneCallback done, std::optional<std::string> contents);
++  // Updates what is switched on, one Atom after the other.
++  void UpdateAtoms(std::set<std::string> ids, DoneCallback done, std::string error);
++  // Downloads, checks and reads an Atom. Nothing is installed yet.
++  void Download(const CatalogEntry& entry, AtomService::InspectCallback callback);
++  void Fetch(const std::string& file, size_t max_size, FileCallback callback);
++  // The same, but only a file with this hash.
++  void FetchFile(const CatalogFile& file, size_t max_size, FileCallback callback);
++
++  const raw_ref<PrefService> prefs_;
++  const raw_ref<AtomService> service_;
++  scoped_refptr<network::SharedURLLoaderFactory> loader_factory_;
++  const GURL url_;
++  const PublicKey key_;
++  Catalog catalog_;
++  base::TimeTicks last_fetch_;
++  bool is_checking_ = false;
++  std::map<std::string, std::string> waiting_updates_;
++  // Pictures of the catalog, by hash.
++  std::map<std::string, std::string> images_;
++  std::map<int, std::unique_ptr<network::SimpleURLLoader>> loaders_;
++  int next_loader_id_ = 0;
++  base::RepeatingTimer timer_;
++  base::RepeatingClosureList observers_;
++  base::WeakPtrFactory<AtomUpdater> weak_factory_{this};
++};
++
++}  // namespace oxygen::atoms
++
++#endif  // CHROME_BROWSER_OXYGEN_ATOMS_ATOM_UPDATER_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_updater.cc
+@@ -0,0 +1,366 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/atoms/atom_updater.h"
++
++#include <algorithm>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "chrome/browser/oxygen/atoms/atom_prefs.h"
++#include "components/prefs/pref_service.h"
++#include "crypto/hash.h"
++#include "net/base/load_flags.h"
++#include "net/traffic_annotation/network_traffic_annotation.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "services/network/public/cpp/shared_url_loader_factory.h"
++#include "services/network/public/cpp/simple_url_loader.h"
++
++namespace oxygen::atoms {
++
++namespace {
++
++constexpr base::TimeDelta kCheckInterval = base::Days(1);
++// How often it is looked whether a check is due. Also when a download that
++// failed is tried again.
++constexpr base::TimeDelta kTimerInterval = base::Hours(1);
++constexpr size_t kMaxImageSize = 1024 * 1024;
++
++constexpr net::NetworkTrafficAnnotationTag kTrafficAnnotation =
++    net::DefineNetworkTrafficAnnotation("oxygen_atom_updates", R"(
++      semantics {
++        sender: "Oxygen Atoms"
++        description:
++          "Downloads the list of the official Oxygen Atoms, and those Atoms "
++          "that the user switched on, from GitHub Pages."
++        trigger:
++          "Once a day while an official Atom is on, when the user opens "
++          "oxygen://atoms, and when they switch on an Atom."
++        data: "None."
++        destination: OTHER
++      }
++      policy {
++        cookies_allowed: NO
++        setting: "'Update Atoms automatically' in oxygen://atoms."
++        policy_exception_justification: "Not implemented."
++      })");
++
++}  // namespace
++
++AtomUpdater::AtomUpdater(
++    PrefService& prefs,
++    AtomService& service,
++    scoped_refptr<network::SharedURLLoaderFactory> loader_factory,
++    const GURL& url,
++    const PublicKey& key)
++    : prefs_(prefs),
++      service_(service),
++      loader_factory_(std::move(loader_factory)),
++      url_(url),
++      key_(key) {
++  // Checked again, like everything that comes from the disk.
++  if (auto catalog = ParseCatalog(prefs.GetString(kCatalog), key_);
++      catalog.has_value()) {
++    catalog_ = *std::move(catalog);
++  }
++}
++
++AtomUpdater::~AtomUpdater() = default;
++
++void AtomUpdater::Start() {
++  timer_.Start(FROM_HERE, kTimerInterval,
++               base::BindRepeating(&AtomUpdater::CheckIfDue,
++                                   base::Unretained(this)));
++  CheckIfDue();
++}
++
++bool AtomUpdater::IsAnyMissing() const {
++  return std::ranges::any_of(service_->GetWantedAtoms(), [&](const auto& id) {
++    return service_->GetVersion(id).empty();
++  });
++}
++
++void AtomUpdater::CheckIfDue() {
++  if (!prefs_->GetBoolean(kAutomaticUpdates) ||
++      service_->GetWantedAtoms().empty()) {
++    return;
++  }
++  const base::TimeDelta age =
++      base::Time::Now() - prefs_->GetTime(kLastUpdateCheck);
++  // A check in the future means that the clock was wrong.
++  if (age >= kCheckInterval || age.is_negative() || IsAnyMissing()) {
++    CheckNow(base::DoNothing());
++  }
++}
++
++void AtomUpdater::CheckNow(DoneCallback done) {
++  if (is_checking_) {
++    std::move(done).Run("Oxygen is looking for updates already.");
++    return;
++  }
++  is_checking_ = true;
++  FetchCatalog(base::BindOnce(
++      [](base::WeakPtr<AtomUpdater> self, DoneCallback done, std::string error) {
++        if (!self) {
++          return;
++        }
++        auto finish = base::BindOnce(
++            [](base::WeakPtr<AtomUpdater> self, DoneCallback done,
++               std::string error) {
++              if (!self) {
++                return;
++              }
++              self->is_checking_ = false;
++              if (error.empty()) {
++                self->prefs_->SetTime(kLastUpdateCheck, base::Time::Now());
++              }
++              self->observers_.Notify();
++              std::move(done).Run(std::move(error));
++            },
++            self, std::move(done));
++        if (!error.empty()) {
++          std::move(finish).Run(std::move(error));
++          return;
++        }
++        self->UpdateAtoms(self->service_->GetWantedAtoms(), std::move(finish),
++                          std::string());
++      },
++      weak_factory_.GetWeakPtr(), std::move(done)));
++}
++
++void AtomUpdater::RefreshCatalog() {
++  if (catalog_.serial > 0 && !last_fetch_.is_null() &&
++      base::TimeTicks::Now() - last_fetch_ < base::Hours(1)) {
++    return;
++  }
++  FetchCatalog(base::BindOnce(
++      [](base::WeakPtr<AtomUpdater> self, std::string error) {
++        if (self) {
++          self->observers_.Notify();
++        }
++      },
++      weak_factory_.GetWeakPtr()));
++}
++
++void AtomUpdater::FetchCatalog(DoneCallback done) {
++  Fetch("catalog.json", kMaxCatalogSize,
++        base::BindOnce(&AtomUpdater::OnCatalog, weak_factory_.GetWeakPtr(),
++                       std::move(done)));
++}
++
++void AtomUpdater::OnCatalog(DoneCallback done,
++                            std::optional<std::string> contents) {
++  if (!contents) {
++    std::move(done).Run("The list of Atoms can't be reached.");
++    return;
++  }
++  auto catalog = ParseCatalog(*contents, key_);
++  if (!catalog.has_value()) {
++    std::move(done).Run(catalog.error());
++    return;
++  }
++  if (catalog->serial < catalog_.serial) {
++    std::move(done).Run("The server has an older list of Atoms than before.");
++    return;
++  }
++  last_fetch_ = base::TimeTicks::Now();
++  catalog_ = *std::move(catalog);
++  prefs_->SetString(kCatalog, *contents);
++  std::move(done).Run(std::string());
++}
++
++void AtomUpdater::UpdateAtoms(std::set<std::string> ids,
++                              DoneCallback done,
++                              std::string error) {
++  while (!ids.empty()) {
++    const std::string id = ids.extract(ids.begin()).value();
++    const auto it = catalog_.atoms.find(id);
++    if (it == catalog_.atoms.end() ||
++        !IsNewerVersion(it->second.version, service_->GetVersion(id))) {
++      waiting_updates_.erase(id);
++      continue;
++    }
++    const std::string version = it->second.version;
++    auto next = base::BindOnce(&AtomUpdater::UpdateAtoms,
++                               weak_factory_.GetWeakPtr(), std::move(ids),
++                               std::move(done));
++    Download(it->second,
++             base::BindOnce(
++                 [](base::WeakPtr<AtomUpdater> self, std::string id,
++                    std::string version, std::string error, DoneCallback next,
++                    base::expected<PendingAtom, std::string> pending) {
++                   if (!self) {
++                     return;
++                   }
++                   if (!pending.has_value()) {
++                     std::move(next).Run(pending.error());
++                     return;
++                   }
++                   if (pending->asks_for_more) {
++                     self->service_->Discard(pending->token);
++                     self->waiting_updates_[id] = version;
++                     std::move(next).Run(std::move(error));
++                     return;
++                   }
++                   self->waiting_updates_.erase(id);
++                   self->service_->Approve(
++                       pending->token,
++                       base::BindOnce(
++                           [](DoneCallback next, std::string earlier_error,
++                              std::string error) {
++                             std::move(next).Run(error.empty() ? earlier_error
++                                                               : error);
++                           },
++                           std::move(next), std::move(error)));
++                 },
++                 weak_factory_.GetWeakPtr(), id, version, std::move(error),
++                 std::move(next)));
++    return;
++  }
++  std::move(done).Run(std::move(error));
++}
++
++void AtomUpdater::Install(const std::string& id, DoneCallback done) {
++  const auto it = catalog_.atoms.find(id);
++  if (it == catalog_.atoms.end()) {
++    std::move(done).Run("Oxygen has no such Atom.");
++    return;
++  }
++  Download(it->second,
++           base::BindOnce(
++               [](base::WeakPtr<AtomUpdater> self, DoneCallback done,
++                  base::expected<PendingAtom, std::string> pending) {
++                 if (!self || !pending.has_value()) {
++                   std::move(done).Run(pending.error_or("Try again."));
++                   return;
++                 }
++                 self->service_->Approve(pending->token, std::move(done));
++               },
++               weak_factory_.GetWeakPtr(), std::move(done)));
++}
++
++std::string AtomUpdater::GetWaitingUpdate(const std::string& id) const {
++  const auto it = waiting_updates_.find(id);
++  return it == waiting_updates_.end() ||
++                 !IsNewerVersion(it->second, service_->GetVersion(id))
++             ? std::string()
++             : it->second;
++}
++
++void AtomUpdater::InspectUpdate(const std::string& id,
++                                AtomService::InspectCallback callback) {
++  const auto it = catalog_.atoms.find(id);
++  if (it == catalog_.atoms.end()) {
++    std::move(callback).Run(base::unexpected("Oxygen has no such Atom."));
++    return;
++  }
++  Download(it->second, std::move(callback));
++}
++
++void AtomUpdater::Download(const CatalogEntry& entry,
++                           AtomService::InspectCallback callback) {
++  FetchFile(entry.package, network::SimpleURLLoader::kMaxBoundedStringDownloadSize,
++            base::BindOnce(
++                [](base::WeakPtr<AtomUpdater> self, CatalogEntry entry,
++                   AtomService::InspectCallback callback,
++                   std::optional<std::string> contents) {
++                  if (!self || !contents) {
++                    std::move(callback).Run(base::unexpected(
++                        base::StrCat({entry.name, " couldn't be downloaded."})));
++                    return;
++                  }
++                  self->service_->InspectOfficial(
++                      *std::move(contents), entry.id, entry.version,
++                      std::move(callback));
++                },
++                weak_factory_.GetWeakPtr(), entry, std::move(callback)));
++}
++
++void AtomUpdater::GetImage(const std::string& id,
++                           Image image,
++                           base::OnceCallback<void(std::string)> callback) {
++  if (std::string data = service_->GetImage(id, image == Image::kBanner);
++      !data.empty()) {
++    std::move(callback).Run(std::move(data));
++    return;
++  }
++  const auto it = catalog_.atoms.find(id);
++  // Only Atoms of Oxygen are in the catalog, so others can't get its pictures.
++  if (it == catalog_.atoms.end() || !service_->IsOfficialOrAbsent(id)) {
++    std::move(callback).Run(std::string());
++    return;
++  }
++  const CatalogFile& file =
++      image == Image::kBanner ? it->second.banner : it->second.icon;
++  if (file.name.empty()) {
++    std::move(callback).Run(std::string());
++    return;
++  }
++  if (const auto cached = images_.find(file.sha256); cached != images_.end()) {
++    std::move(callback).Run(cached->second);
++    return;
++  }
++  FetchFile(file, kMaxImageSize,
++            base::BindOnce(
++                [](base::WeakPtr<AtomUpdater> self, std::string sha256,
++                   base::OnceCallback<void(std::string)> callback,
++                   std::optional<std::string> contents) {
++                  if (self && contents) {
++                    self->images_[sha256] = *contents;
++                  }
++                  std::move(callback).Run(
++                      std::move(contents).value_or(std::string()));
++                },
++                weak_factory_.GetWeakPtr(), file.sha256, std::move(callback)));
++}
++
++void AtomUpdater::FetchFile(const CatalogFile& file,
++                            size_t max_size,
++                            FileCallback callback) {
++  Fetch(file.name, max_size,
++        base::BindOnce(
++            [](std::string sha256, FileCallback callback,
++               std::optional<std::string> contents) {
++              if (contents &&
++                  base::HexEncode(crypto::hash::Sha256(*contents)) != sha256) {
++                contents.reset();
++              }
++              std::move(callback).Run(std::move(contents));
++            },
++            file.sha256, std::move(callback)));
++}
++
++void AtomUpdater::Fetch(const std::string& file,
++                        size_t max_size,
++                        FileCallback callback) {
++  auto request = std::make_unique<network::ResourceRequest>();
++  request->url = url_.Resolve(file);
++  request->credentials_mode = network::mojom::CredentialsMode::kOmit;
++  request->load_flags = net::LOAD_VALIDATE_CACHE;
++  const int id = next_loader_id_++;
++  auto& loader = loaders_[id] =
++      network::SimpleURLLoader::Create(std::move(request), kTrafficAnnotation);
++  loader->SetTimeoutDuration(base::Minutes(2));
++  loader->DownloadToString(
++      loader_factory_.get(),
++      base::BindOnce(
++          [](base::WeakPtr<AtomUpdater> self, int id, FileCallback callback,
++             std::optional<std::string> contents) {
++            if (self) {
++              self->loaders_.erase(id);
++            }
++            std::move(callback).Run(std::move(contents));
++          },
++          weak_factory_.GetWeakPtr(), id, std::move(callback)),
++      max_size);
++}
++
++base::CallbackListSubscription AtomUpdater::AddObserver(
++    base::RepeatingClosure callback) {
++  return observers_.Add(std::move(callback));
++}
++
++}  // namespace oxygen::atoms
+--- a/chrome/common/chrome_content_client.cc
++++ b/chrome/common/chrome_content_client.cc
+@@ -209,6 +209,8 @@
+   // URLs parse (and survive URL fixup) like chrome:// ones; the browser
+   // rewrites them to chrome:// before navigating.
+   schemes->standard_schemes.push_back("oxygen");
++  // The same for chrome-untrusted://, the pages of Atoms.
++  schemes->standard_schemes.push_back("oxygen-untrusted");
+ 
+ #if BUILDFLAG(IS_ANDROID)
+   schemes->referrer_schemes.push_back(content::kAndroidAppScheme);
+--- a/chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.cc
++++ b/chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.cc
+@@ -67,6 +67,7 @@
+       (ProfileIOData::IsHandledProtocol(scheme) ||
+        // Oxygen's name for chrome:// pages, rewritten before navigation.
+        base::EqualsCaseInsensitiveASCII(scheme, "oxygen") ||
++       base::EqualsCaseInsensitiveASCII(scheme, "oxygen-untrusted") ||
+        base::EqualsCaseInsensitiveASCII(scheme, content::kViewSourceScheme) ||
+        base::EqualsCaseInsensitiveASCII(scheme, url::kTraceScheme) ||
+        base::EqualsCaseInsensitiveASCII(scheme, url::kJavaScriptScheme) ||
+--- a/components/omnibox/browser/location_bar_model_impl.cc
++++ b/components/omnibox/browser/location_bar_model_impl.cc
+@@ -156,8 +156,12 @@
+   // Oxygen shows its internal chrome:// pages as oxygen://. Typed oxygen://
+   // URLs are rewritten back to chrome:// before navigation.
+   static constexpr std::u16string_view kChromePrefix = u"chrome://";
++  static constexpr std::u16string_view kUntrustedPrefix = u"chrome-untrusted://";
+   if (url.SchemeIs("chrome") && formatted_text.starts_with(kChromePrefix)) {
+     formatted_text.replace(0, kChromePrefix.size(), u"oxygen://");
++  } else if (url.SchemeIs("chrome-untrusted") &&
++             formatted_text.starts_with(kUntrustedPrefix)) {
++    formatted_text.replace(0, kUntrustedPrefix.size(), u"oxygen-untrusted://");
+   }
+ 
+   // Truncating the URL breaks editing and then pressing enter, but hopefully
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -5272,13 +5272,19 @@
+ // LocationBarModelImpl::GetFormattedURL()). Typed oxygen:// URLs open the
+ // matching chrome:// page; returning false lets the chrome:// handlers below
+ // run on the rewritten URL.
++// oxygen-untrusted:// stands for chrome-untrusted:// in the same way.
+ bool RewriteOxygenSchemeURL(GURL* url, content::BrowserContext*) {
+-  static constexpr std::string_view kOxygenScheme = "oxygen";
+-  if (!url->SchemeIs(kOxygenScheme)) {
+-    return false;
+-  }
+-  *url = GURL(base::StrCat({content::kChromeUIScheme,
+-                            url->spec().substr(kOxygenScheme.size())}));
++  static constexpr std::pair<std::string_view, std::string_view> kSchemes[] = {
++      {"oxygen", content::kChromeUIScheme},
++      {"oxygen-untrusted", content::kChromeUIUntrustedScheme},
++  };
++  for (const auto& [oxygen_scheme, chrome_scheme] : kSchemes) {
++    if (url->SchemeIs(oxygen_scheme)) {
++      *url = GURL(base::StrCat(
++          {chrome_scheme, url->spec().substr(oxygen_scheme.size())}));
++      break;
++    }
++  }
+   return false;
+ }
+ 
