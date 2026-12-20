@@ -3020,7 +3020,7 @@
 +#endif  // CHROME_BROWSER_OXYGEN_PRIVACY_FINGERPRINTING_NOISE_TOKEN_SOURCE_H_
 --- /dev/null
 +++ b/chrome/browser/oxygen/privacy/fingerprinting/noise_token_source_unittest.cc
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,383 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -3274,6 +3274,15 @@
 +    source_.NewIdentityForSite(*prefs_, GURL("https://example.com/"));
 +  }
 +  EXPECT_EQ(seen, (std::set<unsigned>{8, 10, 12, 14, 16}));
++  for (int i = 0; i < 20; ++i) {
++    const auto token = GetToken("https://example.com/");
++    const unsigned processors = blink::GetReportedProcessors(16, token);
++    EXPECT_EQ(blink::GetReportedCpuTier(4, 16, token), processors <= 10 ? 3 : 4);
++    EXPECT_EQ(blink::GetReportedCpuTier(2, 16, token), 2);
++    EXPECT_EQ(blink::GetReportedCpuTier(0, 16, token), 0);
++    source_.NewIdentityForSite(*prefs_, GURL("https://example.com/"));
++  }
++  EXPECT_EQ(blink::GetReportedCpuTier(4, 16, std::nullopt), 4);
 +  EXPECT_EQ(blink::GetReportedProcessors(16, std::nullopt), 16u);
 +}
 +
@@ -8104,7 +8113,7 @@
            callback);
 --- /dev/null
 +++ b/third_party/blink/public/common/fingerprinting_protection/device_traits.h
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,125 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -8112,6 +8121,7 @@
 +#ifndef THIRD_PARTY_BLINK_PUBLIC_COMMON_FINGERPRINTING_PROTECTION_DEVICE_TRAITS_H_
 +#define THIRD_PARTY_BLINK_PUBLIC_COMMON_FINGERPRINTING_PROTECTION_DEVICE_TRAITS_H_
 +
++#include <algorithm>
 +#include <array>
 +#include <cstddef>
 +#include <cstdint>
@@ -8197,6 +8207,21 @@
 +    }
 +  }
 +  return count ? fitting[GetDeviceVariant(token->Value()) % count] : processors;
++}
++
++// For navigator.cpuPerformance (0 unknown, 1 low to 4 ultra): the tier that
++// Chromium gives a Windows PC with the processor count that the page sees, see
++// content/browser/cpu_performance. Never above the real tier.
++constexpr uint16_t GetReportedCpuTier(uint16_t real_tier,
++                                      unsigned real_processors,
++                                      const std::optional<NoiseToken>& token) {
++  if (real_tier == 0 || !token || !token->Covers(NoiseToken::Surface::kDevice)) {
++    return real_tier;
++  }
++  const unsigned processors = GetReportedProcessors(real_processors, token);
++  const uint16_t tier = processors <= 1 ? 1 : processors <= 4 ? 2
++                        : processors <= 10 ? 3 : 4;
++  return std::min(real_tier, tier);
 +}
 +
 +// The same value for navigator.deviceMemory and the Device-Memory client hints.
@@ -9572,3 +9597,42 @@
 +
 +}  // namespace
 +}  // namespace blink
+--- a/third_party/blink/renderer/core/frame/navigator_cpu_performance.cc
++++ b/third_party/blink/renderer/core/frame/navigator_cpu_performance.cc
+@@ -4,15 +4,20 @@
+ 
+ #include "third_party/blink/renderer/core/frame/navigator_cpu_performance.h"
+ 
++#include "base/system/sys_info.h"
++#include "third_party/blink/public/common/fingerprinting_protection/device_traits.h"
+ #include "third_party/blink/public/mojom/cpu_performance.mojom-blink.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/renderer/core/frame/navigator.h"
++#include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/probe/core_probes.h"
+ 
+ namespace blink {
+ 
+ // static
+-uint16_t NavigatorCPUPerformance::cpuPerformance(Navigator& navigator) {
++namespace {
++
++uint16_t GetRealTier(Navigator& navigator) {
+   mojom::blink::PerformanceTier tier =
+       Platform::Current()->GetCpuPerformanceTier();
+   probe::ApplyCPUPerformanceOverride(
+@@ -32,4 +37,14 @@
+   }
+ }
+ 
++}  // namespace
++
++uint16_t NavigatorCPUPerformance::cpuPerformance(Navigator& navigator) {
++  const ExecutionContext* context = navigator.GetExecutionContext();
++  return GetReportedCpuTier(
++      GetRealTier(navigator),
++      static_cast<unsigned>(base::SysInfo::NumberOfProcessors()),
++      context ? context->CanvasNoiseToken() : std::nullopt);
++}
++
+ }  // namespace blink

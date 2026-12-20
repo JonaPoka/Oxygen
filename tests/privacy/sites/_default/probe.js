@@ -482,6 +482,7 @@ async function probe(fonts) {
     audio: self.OfflineAudioContext ? await probeAudio() : null,
     hardwareConcurrency: navigator.hardwareConcurrency,
     deviceMemory: navigator.deviceMemory,
+    cpuPerformance: navigator.cpuPerformance ?? null,
     device: probeDevice(),
     graphicsCard: graphicsCard(),
     fonts: await probeFonts(fonts),

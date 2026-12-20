@@ -347,7 +347,8 @@
     "third_party/blink/renderer/platform/fonts/font_fallback_iterator.h",
     "third_party/blink/renderer/platform/fingerprinting_protection/windows_voices.h",
     "third_party/blink/renderer/platform/fingerprinting_protection/windows_voices.cc",
-    "third_party/blink/renderer/platform/fingerprinting_protection/windows_voices_unittest.cc"
+    "third_party/blink/renderer/platform/fingerprinting_protection/windows_voices_unittest.cc",
+    "third_party/blink/renderer/core/frame/navigator_cpu_performance.cc"
   ],
   "privacy/oxygen-chrome-identity.patch": [
     "components/embedder_support/user_agent_utils.cc",

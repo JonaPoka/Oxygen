@@ -112,10 +112,18 @@ def strong_shows_another_card(off: Log, strong: Log) -> None:
          "fingerprint-off", "level-strong")
 def strong_processors_exist(off: Log, strong: Log) -> None:
     real = probe(off, SITE_A)["hardwareConcurrency"]
+    real_tier = probe(off, SITE_A)["cpuPerformance"]
     for where, result in everywhere(strong):
-        if not real / 2 <= result["hardwareConcurrency"] <= real:
-            raise Failed(f"{result['hardwareConcurrency']} processors on {where}, but "
+        processors = result["hardwareConcurrency"]
+        if not real / 2 <= processors <= real:
+            raise Failed(f"{processors} processors on {where}, but "
                          f"the device has {real}")
+        # Pages only have the tier, workers don't.
+        if result["cpuPerformance"] is not None and real_tier:
+            tier = 1 if processors <= 1 else 2 if processors <= 4 else (
+                3 if processors <= 10 else 4)
+            expect_equal(result["cpuPerformance"], min(tier, real_tier),
+                         f"CPU tier for {processors} processors on {where}")
 
 
 @control("levels/strong-device-is-plausible", "level-strong")
