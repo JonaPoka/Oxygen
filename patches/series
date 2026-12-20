@@ -9,3 +9,6 @@ branding/oxygen-product-branding.patch
 ui/oxygen-apple-minimal-theme.patch
 features/oxygen-browser-importer.patch
 features/oxygen-privacy-menu.patch
+privacy/oxygen-content-blocking.patch
+privacy/oxygen-fingerprinting-protection.patch
+privacy/oxygen-chrome-identity.patch

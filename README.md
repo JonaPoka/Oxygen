@@ -34,9 +34,10 @@ interface and privacy controls.
 Oxygen is in **alpha** and supports 64-bit Windows 10 and 11. It is not yet
 recommended as a primary browser.
 
-Built-in ad blocking, tracker blocking, fingerprinting protection and
-tracking-link removal are under active development. Their controls are already
-visible in the browser but have no effect in current builds.
+Ad blocking, tracker blocking and tracking-link removal are built in and on by
+default. Fingerprinting protection, which includes giving a site a new identity,
+is optional, off by default and still experimental: commercial fingerprinting
+services can recognize the browser despite it.
 
 ## Download
 

@@ -47,6 +47,7 @@ def _load_local_script(module_name: str, filename: str):
 
 apply_oxygen_patches = _load_local_script("oxygen_patches", "patches.py").apply_oxygen_patches
 apply_branding_overlay = _load_local_script("oxygen_branding", "apply_branding.py").apply_branding_overlay
+apply_filter_overlay = _load_local_script("oxygen_filters", "apply_filters.py").apply_filter_overlay
 
 sys.path.insert(0, str(UPSTREAM_CORE_DIR / "utils"))
 import _extraction  # type: ignore  # noqa: E402
@@ -367,6 +368,8 @@ def stage_prepare(args: argparse.Namespace, build_dir: Path, source_tree: Path, 
     apply_oxygen_patches(source_tree, dry_run=False)
     get_logger().info("Applying Oxygen branding assets...")
     apply_branding_overlay(source_tree)
+    get_logger().info("Applying Oxygen filter lists...")
+    apply_filter_overlay(source_tree)
 
 
 def populate_rust_toolchain(source_tree: Path, cleanup_staging: bool = False) -> None:

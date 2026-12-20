@@ -1,0 +1,3911 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1159,6 +1159,7 @@
+     "//chrome/browser/notifications/scheduler/public",
+     "//chrome/browser/omnibox",
+     "//chrome/browser/optimization_guide",
++    "//chrome/browser/oxygen/privacy/network",
+     "//chrome/browser/page_info",
+     "//chrome/browser/password_manager",
+     "//chrome/browser/payments",
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -141,6 +141,7 @@
+ #include "chrome/browser/net/system_network_context_manager.h"
+ #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
+ #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
++#include "chrome/browser/oxygen/privacy/network/request_filter.h"
+ #include "chrome/browser/payments/payment_request_display_manager_factory.h"
+ #include "chrome/browser/performance_manager/public/chrome_browser_main_extra_parts_performance_manager.h"
+ #include "chrome/browser/performance_manager/public/chrome_content_browser_client_performance_manager_part.h"
+@@ -428,6 +429,7 @@
+ #include "net/ssl/client_cert_store.h"
+ #include "net/ssl/ssl_cert_request_info.h"
+ #include "net/ssl/ssl_private_key.h"
++#include "net/third_party/quiche/src/quiche/quic/core/quic_error_codes.h"
+ #include "pdf/buildflags.h"
+ #include "printing/buildflags/buildflags.h"
+ #include "sandbox/policy/features.h"
+@@ -6412,6 +6414,12 @@
+     result.push_back(std::move(contextual_tasks_throttle));
+   }
+ 
++  if (auto link_cleaning_throttle =
++          oxygen::privacy::MaybeCreateLinkCleaningThrottle(
++              *browser_context, wc_getter.Run(), request)) {
++    result.push_back(std::move(link_cleaning_throttle));
++  }
++
+   if (auto glic_throttle = glic::GlicURLLoaderThrottle::MaybeCreate(
+           profile, wc_getter, frame_tree_node_id, request)) {
+     result.push_back(std::move(glic_throttle));
+@@ -7006,6 +7014,15 @@
+     network::mojom::URLLoaderFactoryOverridePtr* factory_override,
+     scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
+     bool is_for_network_service) {
++  // Upstream does not consult the embedder about Early Hints preloads. Oxygen
++  // does so only to filter them, so nothing else here should see them.
++  if (type == URLLoaderFactoryType::kEarlyHints) {
++    oxygen::privacy::MaybeProxyURLLoaderFactory(browser_context, frame, type,
++                                                request_initiator,
++                                                isolation_info, factory_builder);
++    return;
++  }
++
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   auto* web_request_api =
+       extensions::BrowserContextKeyedAPIFactory<extensions::WebRequestAPI>::Get(
+@@ -7024,6 +7041,12 @@
+     }
+   }
+ #endif
++
++  // After the extensions' proxy, so requests that extensions redirect are
++  // filtered too.
++  oxygen::privacy::MaybeProxyURLLoaderFactory(
++      browser_context, frame, type, request_initiator, isolation_info,
++      factory_builder, navigation_response_task_runner);
+ 
+   // Install the HTTP Header Injection proxying factory.
+   enterprise_custom_headers::HttpHeaderInjectionProxyingURLLoaderFactory::
+@@ -7175,6 +7198,16 @@
+   return prefetch_handler;
+ }
+ 
++bool ChromeContentBrowserClient::ShouldBlockConnection(
++    content::BrowserContext* browser_context,
++    content::RenderFrameHost* frame,
++    const GURL& url,
++    const url::Origin& initiator,
++    const net::IsolationInfo& isolation_info) {
++  return oxygen::privacy::ShouldBlockConnection(*browser_context, frame, url,
++                                                initiator, isolation_info);
++}
++
+ bool ChromeContentBrowserClient::WillInterceptWebSocket(
+     content::RenderFrameHost* frame) {
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+@@ -7245,6 +7278,15 @@
+     WillCreateWebTransportCallback callback) {
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M163);
++  if (oxygen::privacy::ShouldBlockWebTransport(process_id, frame_routing_id,
++                                               url, initiator_origin)) {
++    std::move(callback).Run(
++        std::move(handshake_client),
++        network::mojom::WebTransportError::New(
++            net::ERR_BLOCKED_BY_CLIENT, quic::QUIC_INTERNAL_ERROR,
++            "Blocked by Oxygen", /*safe_to_report_details=*/false));
++    return;
++  }
+   // TODO(crbug.com/40195467): Add a unit test which calls
+   // ChromeContentBrowserClient::WillCreateWebTransport() with invalid process
+   // id and routing id.
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/network/BUILD.gn
+@@ -0,0 +1,81 @@
++# Copyright 2026 The Oxygen Browser Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++import("//testing/test.gni")
++
++# Connects the filter to the browser's factories and frames.
++source_set("network") {
++  sources = [
++    "link_cleaning_throttle.cc",
++    "link_cleaning_throttle.h",
++    "request_filter.cc",
++    "request_filter.h",
++  ]
++  deps = [
++    ":request_policy",
++    "//base",
++    "//chrome/browser/oxygen/privacy",
++    "//chrome/browser/oxygen/privacy/filtering",
++    "//components/prefs",
++    "//components/url_pattern_index/proto:url_pattern_index",
++    "//components/user_prefs",
++    "//content/public/browser",
++    "//mojo/public/cpp/bindings",
++    "//net",
++    "//services/network/public/cpp",
++    "//services/network/public/mojom",
++    "//third_party/blink/public/common",
++    "//url",
++  ]
++}
++
++# Does not depend on //content, so that the tests link quickly.
++source_set("request_policy") {
++  sources = [
++    "filtering_url_loader_factory.cc",
++    "filtering_url_loader_factory.h",
++    "link_cleaner.cc",
++    "link_cleaner.h",
++    "request_policy.cc",
++    "request_policy.h",
++  ]
++  public_deps = [
++    "//base",
++    "//chrome/browser/oxygen/privacy/filtering",
++    "//components/url_pattern_index/proto:url_pattern_index",
++    "//mojo/public/cpp/bindings",
++    "//services/network/public/mojom",
++    "//url",
++  ]
++  deps = [
++    "//chrome/browser/oxygen/privacy",
++    "//components/prefs",
++    "//net",
++    "//services/network/public/cpp",
++  ]
++}
++
++# Not part of unit_tests, so it builds in minutes.
++test("oxygen_request_filter_unittests") {
++  sources = [
++    "filtering_url_loader_factory_unittest.cc",
++    "link_cleaner_unittest.cc",
++  ]
++  deps = [
++    ":request_policy",
++    "//base",
++    "//base/test:test_support",
++    "//chrome/browser/oxygen/privacy",
++    "//components/sync_preferences:test_support",
++    "//mojo/core/test:run_all_unittests",
++    "//mojo/public/cpp/bindings",
++    "//net",
++    "//net/traffic_annotation:test_support",
++    "//services/network:test_support",
++    "//services/network/public/cpp",
++    "//services/network/public/mojom",
++    "//testing/gtest",
++    "//url",
++  ]
++}
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/network/request_filter.h
+@@ -0,0 +1,90 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_REQUEST_FILTER_H_
++#define CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_REQUEST_FILTER_H_
++
++#include <memory>
++
++#include "base/memory/scoped_refptr.h"
++#include "base/task/sequenced_task_runner.h"
++#include "content/public/browser/content_browser_client.h"
++
++class GURL;
++
++namespace blink {
++class URLLoaderThrottle;
++}
++
++namespace content {
++class BrowserContext;
++class RenderFrameHost;
++class WebContents;
++}  // namespace content
++
++namespace net {
++class IsolationInfo;
++}
++
++namespace network {
++class URLLoaderFactoryBuilder;
++struct ResourceRequest;
++}  // namespace network
++
++namespace url {
++class Origin;
++class SchemeHostPort;
++}  // namespace url
++
++namespace oxygen::privacy {
++
++// Entry points ChromeContentBrowserClient calls to apply ad blocking, tracker
++// blocking and tracking-link cleaning to network requests. All run on the UI
++// thread.
++
++// Adds a filtering proxy to `factory_builder` if the factory being created can
++// carry requests made by web content. `frame` is null for shared workers,
++// service workers and Early Hints preloads. Navigation responses should run on
++// `navigation_response_task_runner`, which is null for most other factories.
++void MaybeProxyURLLoaderFactory(
++    content::BrowserContext* browser_context,
++    content::RenderFrameHost* frame,
++    content::ContentBrowserClient::URLLoaderFactoryType type,
++    const url::Origin& request_initiator,
++    const net::IsolationInfo& isolation_info,
++    network::URLLoaderFactoryBuilder& factory_builder,
++    scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner =
++        nullptr);
++
++// Returns a throttle that cleans tracking parameters from `request` before a
++// service worker can answer it, or null if it is no main frame navigation.
++std::unique_ptr<blink::URLLoaderThrottle> MaybeCreateLinkCleaningThrottle(
++    content::BrowserContext& browser_context,
++    content::WebContents* web_contents,
++    const network::ResourceRequest& request);
++
++// Whether the filter lists block a connection that is not a URL request: a
++// WebSocket or a preconnect. `frame` is null for shared and service workers and
++// for Early Hints.
++bool ShouldBlockConnection(content::BrowserContext& browser_context,
++                           content::RenderFrameHost* frame,
++                           const GURL& url,
++                           const url::Origin& initiator,
++                           const net::IsolationInfo& isolation_info);
++
++// The same for WebTransport, which only identifies the frame. There is none for
++// shared and service workers; they count as pages of their own site.
++bool ShouldBlockWebTransport(int process_id,
++                             int frame_routing_id,
++                             const GURL& url,
++                             const url::Origin& initiator);
++
++// Whether `frame` may not connect to `server` ahead of time, through
++// <link rel=preconnect> or dns-prefetch, because the filter lists block it.
++bool ShouldBlockPreconnect(content::RenderFrameHost& frame,
++                           const url::SchemeHostPort& server);
++
++}  // namespace oxygen::privacy
++
++#endif  // CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_REQUEST_FILTER_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/network/request_filter.cc
+@@ -0,0 +1,266 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/privacy/network/request_filter.h"
++
++#include <memory>
++#include <utility>
++#include <vector>
++
++#include "base/memory/self_deleting.h"
++#include "base/memory/weak_ptr.h"
++#include "chrome/browser/oxygen/privacy/filtering/filter_engine.h"
++#include "chrome/browser/oxygen/privacy/network/filtering_url_loader_factory.h"
++#include "chrome/browser/oxygen/privacy/network/link_cleaning_throttle.h"
++#include "chrome/browser/oxygen/privacy/network/request_policy.h"
++#include "chrome/browser/oxygen/privacy/oxygen_privacy_prefs.h"
++#include "components/url_pattern_index/proto/rules.pb.h"
++#include "components/user_prefs/user_prefs.h"
++#include "content/public/browser/browser_context.h"
++#include "content/public/browser/global_routing_id.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_process_host.h"
++#include "content/public/browser/web_contents.h"
++#include "net/base/isolation_info.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "services/network/public/cpp/url_loader_factory_builder.h"
++#include "third_party/blink/public/common/loader/url_loader_throttle.h"
++#include "url/gurl.h"
++#include "url/origin.h"
++#include "url/scheme_host_port.h"
++
++namespace oxygen::privacy {
++
++namespace {
++
++using URLLoaderFactoryType =
++    content::ContentBrowserClient::URLLoaderFactoryType;
++
++// Answers from the live browser. Requests can outlive both the profile and the
++// frame, so it only holds references that survive their destruction.
++class BrowserDelegate : public RequestPolicy::Delegate {
++ public:
++  // `document` is the frame that makes the requests, or null.
++  BrowserDelegate(content::BrowserContext& browser_context,
++                  content::RenderFrameHost* document)
++      : browser_context_(browser_context.GetWeakPtr()),
++        frame_id_(document ? document->GetGlobalId()
++                           : content::GlobalRenderFrameHostId()) {}
++
++  // RequestPolicy::Delegate:
++  const PrefService* GetPrefs() const override {
++    return browser_context_ ? user_prefs::UserPrefs::Get(browser_context_.get())
++                            : nullptr;
++  }
++
++  std::vector<RequestPolicy::Document> GetDocuments() const override {
++    std::vector<RequestPolicy::Document> documents;
++    for (content::RenderFrameHost* frame =
++             content::RenderFrameHost::FromID(frame_id_);
++         frame; frame = frame->GetParentOrOuterDocumentOrEmbedder()) {
++      documents.push_back(
++          {frame->GetLastCommittedURL(),
++           GetFilteringOrigin(frame->GetLastCommittedOrigin())});
++    }
++    return documents;
++  }
++
++  bool ShouldBlock(const GURL& url,
++                   const url::Origin& document_origin,
++                   url_pattern_index::proto::ElementType type,
++                   FilterLists lists) const override {
++    return FilterEngine::Get().ShouldBlock(url, document_origin, type, lists);
++  }
++
++  bool IsDocumentExempt(const GURL& document_url,
++                        const url::Origin& parent_origin,
++                        FilterLists lists) const override {
++    return FilterEngine::Get().IsDocumentExempt(document_url, parent_origin,
++                                                lists);
++  }
++
++ private:
++  const base::WeakPtr<content::BrowserContext> browser_context_;
++  const content::GlobalRenderFrameHostId frame_id_;
++};
++
++// The page the user sees while `document` makes requests. Looks through fenced
++// frames and guests, which count as a page of their own elsewhere.
++GURL GetTopLevelUrl(content::RenderFrameHost& document,
++                    const net::IsolationInfo& isolation_info) {
++  content::RenderFrameHost* top = document.GetOutermostMainFrameOrEmbedder();
++  // The factory of a page is created before the page commits, while its frame
++  // still reports the previous one.
++  const url::Origin& origin = top == &document && !isolation_info.IsEmpty()
++                                  ? *isolation_info.top_frame_origin()
++                                  : top->GetLastCommittedOrigin();
++  return GetFilteringOrigin(origin).GetURL();
++}
++
++RequestPolicy::Page GetCommittedPage(content::RenderFrameHost& document) {
++  RequestPolicy::Page page;
++  page.document_origin = GetFilteringOrigin(document.GetLastCommittedOrigin());
++  page.top_level_url = GetTopLevelUrl(document, net::IsolationInfo());
++  return page;
++}
++
++// Extensions and the browser's own pages are not filtered.
++bool IsWebPage(const RequestPolicy::Page& page) {
++  return page.document_origin.GetURL().SchemeIsHTTPOrHTTPS();
++}
++
++}  // namespace
++
++void MaybeProxyURLLoaderFactory(
++    content::BrowserContext* browser_context,
++    content::RenderFrameHost* frame,
++    content::ContentBrowserClient::URLLoaderFactoryType type,
++    const url::Origin& request_initiator,
++    const net::IsolationInfo& isolation_info,
++    network::URLLoaderFactoryBuilder& factory_builder,
++    scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner) {
++  const PrefService* prefs = user_prefs::UserPrefs::Get(browser_context);
++  if (!prefs) {
++    return;
++  }
++  const bool cleans_links =
++      IsProtectionEnabled(*prefs, Protection::kTrackingParameterStripping);
++
++  // The frame whose document makes the requests.
++  content::RenderFrameHost* document = frame;
++  RequestPolicy::Page page;
++
++  switch (type) {
++    case URLLoaderFactoryType::kNavigation:
++      // A frame is loaded on behalf of the document that embeds it.
++      document = frame->GetParentOrOuterDocumentOrEmbedder();
++      if (document) {
++        page = GetCommittedPage(*document);
++      } else {
++        page.current_url = frame->GetLastCommittedURL();
++      }
++      break;
++    case URLLoaderFactoryType::kDocumentSubResource:
++    case URLLoaderFactoryType::kEarlyHints:
++    case URLLoaderFactoryType::kWorkerSubResource:
++      // Only factories that reach the network come with isolation info. The
++      // others serve chrome://, data: and the like.
++      if (isolation_info.IsEmpty()) {
++        return;
++      }
++      [[fallthrough]];
++    case URLLoaderFactoryType::kWorkerMainResource:
++    case URLLoaderFactoryType::kServiceWorkerScript:
++    case URLLoaderFactoryType::kServiceWorkerSubResource:
++    case URLLoaderFactoryType::kPrefetch:
++      page =
++          RequestPolicy::Page::WithoutFrame(request_initiator, isolation_info);
++      if (document) {
++        page.top_level_url = GetTopLevelUrl(*document, isolation_info);
++      }
++      break;
++    case URLLoaderFactoryType::kDownload:
++      // The user asked for this file.
++    case URLLoaderFactoryType::kDevTools:
++      return;
++  }
++
++  // Flipping a switch only has to work from the next page load on, so a page
++  // that needs nothing gets no proxy. Shared and service workers may live on
++  // until then. They get one if either list is on for any site, and it looks at
++  // the switches again.
++  const bool ends_with_page =
++      document || type == URLLoaderFactoryType::kEarlyHints;
++  const bool may_block =
++      IsWebPage(page) &&
++      (ends_with_page
++           ? !GetActiveFilterLists(*prefs, page.top_level_url).empty()
++           : IsProtectionEnabled(*prefs, Protection::kAdBlocking) ||
++                 IsProtectionEnabled(*prefs, Protection::kTrackerBlocking));
++  const bool may_clean =
++      cleans_links &&
++      (type == URLLoaderFactoryType::kPrefetch ||
++       (type == URLLoaderFactoryType::kNavigation && !document));
++  if (!may_block && !may_clean) {
++    return;
++  }
++
++  base::MakeSelfDeleting<FilteringURLLoaderFactory>(
++      factory_builder,
++      RequestPolicy(std::move(page), std::make_unique<BrowserDelegate>(
++                                         *browser_context, document)),
++      std::move(navigation_response_task_runner));
++}
++
++std::unique_ptr<blink::URLLoaderThrottle> MaybeCreateLinkCleaningThrottle(
++    content::BrowserContext& browser_context,
++    content::WebContents* web_contents,
++    const network::ResourceRequest& request) {
++  const PrefService* prefs = user_prefs::UserPrefs::Get(&browser_context);
++  if (!prefs || !IsMainFrameNavigation(request) ||
++      !IsProtectionEnabled(*prefs, Protection::kTrackingParameterStripping)) {
++    return nullptr;
++  }
++  RequestPolicy::Page page;
++  if (web_contents) {
++    page.current_url = web_contents->GetPrimaryMainFrame()->GetLastCommittedURL();
++  }
++  return std::make_unique<LinkCleaningThrottle>(RequestPolicy(
++      std::move(page),
++      std::make_unique<BrowserDelegate>(browser_context, /*document=*/nullptr)));
++}
++
++bool ShouldBlockConnection(content::BrowserContext& browser_context,
++                           content::RenderFrameHost* frame,
++                           const GURL& url,
++                           const url::Origin& initiator,
++                           const net::IsolationInfo& isolation_info) {
++  RequestPolicy::Page page =
++      RequestPolicy::Page::WithoutFrame(initiator, isolation_info);
++  if (frame) {
++    page.top_level_url = GetTopLevelUrl(*frame, isolation_info);
++  }
++  const RequestPolicy policy(
++      std::move(page),
++      std::make_unique<BrowserDelegate>(browser_context, frame));
++  return url.SchemeIsWSOrWSS()
++             ? policy.ShouldBlock(
++                   url, url_pattern_index::proto::ELEMENT_TYPE_WEBSOCKET)
++             : policy.ShouldBlockConnection(url::SchemeHostPort(url));
++}
++
++bool ShouldBlockWebTransport(int process_id,
++                             int frame_routing_id,
++                             const GURL& url,
++                             const url::Origin& initiator) {
++  content::RenderProcessHost* process =
++      content::RenderProcessHost::FromID(process_id);
++  if (!process) {
++    return false;
++  }
++  content::RenderFrameHost* frame =
++      content::RenderFrameHost::FromID(process_id, frame_routing_id);
++  RequestPolicy::Page page;
++  page.document_origin = GetFilteringOrigin(initiator);
++  page.top_level_url = frame ? GetTopLevelUrl(*frame, net::IsolationInfo())
++                             : page.document_origin.GetURL();
++  return RequestPolicy(std::move(page),
++                       std::make_unique<BrowserDelegate>(
++                           *process->GetBrowserContext(), frame))
++      .ShouldBlock(url, url_pattern_index::proto::ELEMENT_TYPE_WEBTRANSPORT);
++}
++
++bool ShouldBlockPreconnect(content::RenderFrameHost& frame,
++                           const url::SchemeHostPort& server) {
++  // Hints can arrive before the document that sends them has committed, so
++  // they belong to the pending document, as in NetworkHintsHandlerImpl.
++  const net::IsolationInfo& isolation_info =
++      frame.GetPendingIsolationInfoForSubresources();
++  return isolation_info.frame_origin() &&
++         ShouldBlockConnection(*frame.GetBrowserContext(), &frame,
++                               server.GetURL(), *isolation_info.frame_origin(),
++                               isolation_info);
++}
++
++}  // namespace oxygen::privacy
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/filtering/BUILD.gn
+@@ -0,0 +1,104 @@
++# Copyright 2026 The Oxygen Browser Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++import("//build/compiled_action.gni")
++import("//testing/test.gni")
++import("//tools/grit/grit_rule.gni")
++
++source_set("filtering") {
++  sources = [
++    "filter_engine.cc",
++    "filter_engine.h",
++  ]
++  public_deps = [
++    "//base",
++    "//components/url_pattern_index/proto:url_pattern_index",
++    "//url",
++  ]
++  deps = [
++    ":resources",
++    "//components/subresource_filter/core/common",
++    "//components/url_pattern_index",
++    "//ui/base",
++  ]
++}
++
++source_set("compiler") {
++  sources = [
++    "filter_list_compiler.cc",
++    "filter_list_compiler.h",
++  ]
++  deps = [
++    "//base",
++    "//components/subresource_filter/core/common",
++    "//components/subresource_filter/tools/rule_parser",
++    "//components/url_pattern_index/proto:url_pattern_index",
++    "//third_party/protobuf:protobuf_lite",
++  ]
++}
++
++executable("oxygen_compile_filter_list") {
++  sources = [ "compile_filter_list_main.cc" ]
++  deps = [
++    ":compiler",
++    "//base",
++    "//build/win:default_exe_manifest",
++  ]
++}
++
++# The lists are copied here from the Oxygen repository by
++# scripts/apply_filters.py.
++compiled_action_foreach("compile_filter_lists") {
++  tool = ":oxygen_compile_filter_list"
++  sources = [
++    "//third_party/easylist/easylist.txt",
++    "//third_party/easylist/easyprivacy.txt",
++  ]
++  outputs = [
++    "$target_gen_dir/{{source_name_part}}.bin",
++    "$target_gen_dir/{{source_name_part}}_report.txt",
++  ]
++  _gen_dir = rebase_path(target_gen_dir, root_build_dir)
++  args = [
++    "{{source}}",
++    "$_gen_dir/{{source_name_part}}.bin",
++    "$_gen_dir/{{source_name_part}}_report.txt",
++  ]
++}
++
++grit("resources") {
++  source = "filter_list_resources.grd"
++  inputs = [
++    "$target_gen_dir/easylist.bin",
++    "$target_gen_dir/easyprivacy.bin",
++  ]
++  outputs = [
++    "grit/oxygen_filter_list_resources.h",
++    "oxygen_filter_list_resources.pak",
++  ]
++  output_dir = "$root_gen_dir/chrome"
++  deps = [ ":compile_filter_lists" ]
++  grit_flags = [
++    "-E",
++    "filter_list_dir=" + rebase_path(target_gen_dir, root_build_dir),
++  ]
++}
++
++# Runs against the lists that ship with the browser. Not part of unit_tests, so
++# it builds in minutes.
++test("oxygen_filter_engine_unittests") {
++  sources = [ "filter_engine_unittest.cc" ]
++  deps = [
++    ":compiler",
++    ":filtering",
++    ":resources",
++    "//base",
++    "//base/test:run_all_unittests",
++    "//base/test:test_support",
++    "//components/url_pattern_index/proto:url_pattern_index",
++    "//testing/gtest",
++    "//ui/base",
++    "//url",
++  ]
++}
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/filtering/filter_engine.h
+@@ -0,0 +1,74 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_PRIVACY_FILTERING_FILTER_ENGINE_H_
++#define CHROME_BROWSER_OXYGEN_PRIVACY_FILTERING_FILTER_ENGINE_H_
++
++#include <stdint.h>
++
++#include <memory>
++
++#include "base/containers/enum_set.h"
++#include "base/containers/span.h"
++#include "components/url_pattern_index/proto/rules.pb.h"
++
++class GURL;
++
++namespace url {
++class Origin;
++}
++
++namespace oxygen::privacy {
++
++enum class FilterList { kAds, kTrackers };
++using FilterLists =
++    base::EnumSet<FilterList, FilterList::kAds, FilterList::kTrackers>;
++
++// Matches requests against the bundled EasyList (ads) and EasyPrivacy
++// (trackers). UI thread only.
++class FilterEngine {
++ public:
++  // The engine for the bundled lists. They are loaded by the first call, so
++  // only call this when a list is needed.
++  static FilterEngine& Get();
++
++  // Takes lists made by CompileFilterList(), which are used in place and have
++  // to outlive the engine. A missing or corrupt list blocks nothing.
++  FilterEngine(base::span<const uint8_t> ads,
++               base::span<const uint8_t> trackers);
++  FilterEngine(const FilterEngine&) = delete;
++  FilterEngine& operator=(const FilterEngine&) = delete;
++  ~FilterEngine();
++
++  // Whether a request made by a document of `document_origin` is blocked by the
++  // given lists. An exception rule in any of the given lists wins over blocking
++  // rules.
++  bool ShouldBlock(const GURL& url,
++                   const url::Origin& document_origin,
++                   url_pattern_index::proto::ElementType type,
++                   FilterLists lists) const;
++
++  // Whether a $document exception switches filtering off for a whole page or
++  // frame. This covers the frames inside it too, so callers have to check the
++  // ancestors of a frame as well. `parent_origin` is the origin of the
++  // embedding document; pass the page's own origin for a main frame.
++  bool IsDocumentExempt(const GURL& document_url,
++                        const url::Origin& parent_origin,
++                        FilterLists lists) const;
++
++ private:
++  struct Rules;
++
++  // Returns null if `data` is missing or corrupt.
++  static std::unique_ptr<const Rules> LoadRules(base::span<const uint8_t> data);
++
++  const Rules* GetRules(FilterList list) const;
++
++  const std::unique_ptr<const Rules> ads_;
++  const std::unique_ptr<const Rules> trackers_;
++};
++
++}  // namespace oxygen::privacy
++
++#endif  // CHROME_BROWSER_OXYGEN_PRIVACY_FILTERING_FILTER_ENGINE_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/filtering/filter_engine.cc
+@@ -0,0 +1,168 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/privacy/filtering/filter_engine.h"
++
++#include <algorithm>
++
++#include "base/hash/hash.h"
++#include "base/logging.h"
++#include "base/no_destructor.h"
++#include "base/numerics/byte_conversions.h"
++#include "chrome/grit/oxygen_filter_list_resources.h"
++#include "components/subresource_filter/core/common/first_party_origin.h"
++#include "components/subresource_filter/core/common/flat/indexed_ruleset_generated.h"
++#include "components/url_pattern_index/url_pattern_index.h"
++#include "ui/base/resource/resource_bundle.h"
++#include "url/gurl.h"
++#include "url/origin.h"
++
++namespace oxygen::privacy {
++
++namespace {
++
++namespace flat = subresource_filter::flat;
++namespace proto = url_pattern_index::proto;
++using subresource_filter::FirstPartyOrigin;
++using url_pattern_index::UrlPatternIndexMatcher;
++
++bool HasMatch(const UrlPatternIndexMatcher& rules,
++              const GURL& url,
++              const url::Origin& origin,
++              proto::ElementType element_type,
++              proto::ActivationType activation_type,
++              bool is_third_party,
++              bool disable_generic_rules) {
++  return rules.FindMatch(url, origin, element_type, activation_type,
++                         is_third_party, disable_generic_rules,
++                         UrlPatternIndexMatcher::EmbedderConditionsMatcher(),
++                         UrlPatternIndexMatcher::FindRuleStrategy::kAny,
++                         /*disabled_rule_ids=*/{});
++}
++
++base::span<const uint8_t> GetResource(int id) {
++  return base::as_byte_span(
++      ui::ResourceBundle::GetSharedInstance().GetRawDataResource(id));
++}
++
++}  // namespace
++
++// subresource_filter::IndexedRulesetMatcher reads the same data, but only looks
++// at exceptions once its own list blocks a request. Here an exception has to
++// count for the other list too, so the parts are matched separately.
++struct FilterEngine::Rules {
++  explicit Rules(const flat::IndexedRuleset& ruleset)
++      : blocking(ruleset.blocklist_index()),
++        exceptions(ruleset.allowlist_index()),
++        document_exceptions(ruleset.deactivation_index()) {}
++
++  const UrlPatternIndexMatcher blocking;
++  const UrlPatternIndexMatcher exceptions;
++  // $document and $genericblock.
++  const UrlPatternIndexMatcher document_exceptions;
++};
++
++// static
++FilterEngine& FilterEngine::Get() {
++  static base::NoDestructor<FilterEngine> engine(
++      GetResource(IDR_OXYGEN_FILTER_LIST_ADS),
++      GetResource(IDR_OXYGEN_FILTER_LIST_TRACKERS));
++  return *engine;
++}
++
++FilterEngine::FilterEngine(base::span<const uint8_t> ads,
++                           base::span<const uint8_t> trackers)
++    : ads_(LoadRules(ads)), trackers_(LoadRules(trackers)) {}
++
++FilterEngine::~FilterEngine() = default;
++
++bool FilterEngine::ShouldBlock(const GURL& url,
++                               const url::Origin& document_origin,
++                               proto::ElementType type,
++                               FilterLists lists) const {
++  // Nothing else reaches the network, and matching a long data: URL is slow.
++  if (!url.SchemeIsHTTPOrHTTPS() && !url.SchemeIsWSOrWSS()) {
++    return false;
++  }
++  // Filter lists don't expect fragments: without this "/icons.svg#/ads/" would
++  // look like an ad.
++  if (url.has_ref()) {
++    return ShouldBlock(url.GetWithoutRef(), document_origin, type, lists);
++  }
++
++  const bool is_third_party =
++      FirstPartyOrigin::IsThirdParty(url, document_origin);
++  auto matches = [&](const UrlPatternIndexMatcher Rules::* rules,
++                     bool disable_generic_rules) {
++    return std::ranges::any_of(lists, [&](FilterList list) {
++      const Rules* list_rules = GetRules(list);
++      return list_rules && HasMatch(list_rules->*rules, url, document_origin,
++                                    type, proto::ACTIVATION_TYPE_UNSPECIFIED,
++                                    is_third_party, disable_generic_rules);
++    });
++  };
++
++  if (!matches(&Rules::blocking, /*disable_generic_rules=*/false) ||
++      matches(&Rules::exceptions, /*disable_generic_rules=*/false)) {
++    return false;
++  }
++
++  // A $genericblock exception leaves only the rules written for this site. The
++  // lists use it for whole sites, so the origin is enough to look it up.
++  const GURL document_url = document_origin.GetURL();
++  const bool generic_rules_disabled =
++      std::ranges::any_of(lists, [&](FilterList list) {
++        const Rules* rules = GetRules(list);
++        return rules &&
++               HasMatch(rules->document_exceptions, document_url,
++                        document_origin, proto::ELEMENT_TYPE_UNSPECIFIED,
++                        proto::ACTIVATION_TYPE_GENERICBLOCK,
++                        /*is_third_party=*/false,
++                        /*disable_generic_rules=*/false);
++      });
++  return !generic_rules_disabled ||
++         matches(&Rules::blocking, /*disable_generic_rules=*/true);
++}
++
++bool FilterEngine::IsDocumentExempt(const GURL& document_url,
++                                    const url::Origin& parent_origin,
++                                    FilterLists lists) const {
++  const bool is_third_party =
++      FirstPartyOrigin::IsThirdParty(document_url, parent_origin);
++  return std::ranges::any_of(lists, [&](FilterList list) {
++    const Rules* rules = GetRules(list);
++    return rules && HasMatch(rules->document_exceptions, document_url,
++                             parent_origin, proto::ELEMENT_TYPE_UNSPECIFIED,
++                             proto::ACTIVATION_TYPE_DOCUMENT, is_third_party,
++                             /*disable_generic_rules=*/false);
++  });
++}
++
++// static
++std::unique_ptr<const FilterEngine::Rules> FilterEngine::LoadRules(
++    base::span<const uint8_t> data) {
++  // The matching code trusts the index and crashes on bad data that a
++  // flatbuffers::Verifier lets through, hence a checksum over all of it.
++  if (data.size() > sizeof(uint32_t)) {
++    const auto index = data.first(data.size() - sizeof(uint32_t));
++    const auto checksum = data.last<sizeof(uint32_t)>();
++    if (base::PersistentHash(index) == base::U32FromLittleEndian(checksum)) {
++      return std::make_unique<Rules>(*flat::GetIndexedRuleset(index.data()));
++    }
++  }
++  LOG(ERROR) << "A bundled filter list is missing or corrupt; it won't block "
++                "anything.";
++  return nullptr;
++}
++
++const FilterEngine::Rules* FilterEngine::GetRules(FilterList list) const {
++  switch (list) {
++    case FilterList::kAds:
++      return ads_.get();
++    case FilterList::kTrackers:
++      return trackers_.get();
++  }
++}
++
++}  // namespace oxygen::privacy
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/filtering/compile_filter_list_main.cc
+@@ -0,0 +1,53 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Build-time tool that compiles a filter list into the index FilterEngine uses,
++// and writes a report of the rules it had to leave out.
++
++#include <iostream>
++#include <string>
++
++#include "base/command_line.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/strings/stringprintf.h"
++#include "chrome/browser/oxygen/privacy/filtering/filter_list_compiler.h"
++
++int main(int argc, char* argv[]) {
++  base::CommandLine::Init(argc, argv);
++  const base::CommandLine::StringVector args =
++      base::CommandLine::ForCurrentProcess()->GetArgs();
++  if (args.size() != 3) {
++    std::cerr << "Usage: compile_filter_list <list> <index> <report>\n";
++    return 1;
++  }
++
++  // ReadFileToString() refuses the relative paths GN passes ("../../...").
++  std::string text;
++  if (!base::ReadFileToString(
++          base::MakeAbsoluteFilePath(base::FilePath(args[0])), &text)) {
++    std::cerr << "Could not read the filter list.\n";
++    return 1;
++  }
++
++  const oxygen::privacy::CompiledFilterList list =
++      oxygen::privacy::CompileFilterList(text);
++  if (list.rule_count == 0) {
++    std::cerr << "The filter list has no usable rules.\n";
++    return 1;
++  }
++
++  std::string report =
++      base::StringPrintf("%zu rules\n\nLeft out:\n", list.rule_count);
++  for (const auto& [feature, count] : list.skipped) {
++    base::StringAppendF(&report, "%6zu  %s\n", count, feature.c_str());
++  }
++
++  if (!base::WriteFile(base::FilePath(args[1]), list.data) ||
++      !base::WriteFile(base::FilePath(args[2]), report)) {
++    std::cerr << "Could not write the output.\n";
++    return 1;
++  }
++  return 0;
++}
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/filtering/filter_list_compiler.cc
+@@ -0,0 +1,101 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/privacy/filtering/filter_list_compiler.h"
++
++#include "base/containers/extend.h"
++#include "base/containers/to_vector.h"
++#include "base/hash/hash.h"
++#include "base/numerics/byte_conversions.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_split.h"
++#include "components/subresource_filter/core/common/indexed_ruleset.h"
++#include "components/subresource_filter/tools/rule_parser/rule.h"
++#include "components/subresource_filter/tools/rule_parser/rule_parser.h"
++#include "components/url_pattern_index/proto/rules.pb.h"
++
++namespace oxygen::privacy {
++
++namespace {
++
++namespace proto = url_pattern_index::proto;
++using subresource_filter::RuleParser;
++
++// Extended cosmetic rules ("#?#" selectors, "#$#" snippets), which RuleParser
++// would take for URL patterns.
++bool IsExtendedCosmeticRule(std::string_view line) {
++  return line.find("#?#") != std::string_view::npos ||
++         line.find("#$#") != std::string_view::npos;
++}
++
++// Names what made RuleParser reject a rule, e.g. "$redirect".
++std::string DescribeParseError(const RuleParser::ParseError& error) {
++  if (error.error_code == RuleParser::ParseError::UNKNOWN_OPTION ||
++      error.error_code == RuleParser::ParseError::ALLOWLIST_ONLY_OPTION) {
++    std::string_view option =
++        std::string_view(error.line).substr(error.error_index);
++    return base::StrCat({"$", option.substr(0, option.find_first_of("=,"))});
++  }
++  return RuleParser::GetParseErrorCodeDescription(error.error_code);
++}
++
++// Names what made the indexer reject a rule RuleParser understands.
++std::string DescribeUnusableRule(const proto::UrlRule& rule) {
++  if (rule.url_pattern_type() == proto::URL_PATTERN_TYPE_REGEXP) {
++    return "regular expression";
++  }
++  if (!(rule.element_types() & ~proto::ELEMENT_TYPE_POPUP)) {
++    return "only $popup, $elemhide or $generichide";
++  }
++  return "unsupported pattern";
++}
++
++}  // namespace
++
++CompiledFilterList::CompiledFilterList() = default;
++CompiledFilterList::CompiledFilterList(CompiledFilterList&&) = default;
++CompiledFilterList& CompiledFilterList::operator=(CompiledFilterList&&) =
++    default;
++CompiledFilterList::~CompiledFilterList() = default;
++
++CompiledFilterList CompileFilterList(std::string_view text) {
++  CompiledFilterList result;
++  RuleParser parser;
++  subresource_filter::RulesetIndexer indexer(/*ruleset_id=*/0);
++
++  for (std::string_view line : base::SplitStringPiece(
++           text, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
++    if (IsExtendedCosmeticRule(line)) {
++      ++result.skipped["cosmetic"];
++      continue;
++    }
++    switch (parser.Parse(line)) {
++      case proto::RULE_TYPE_COMMENT:
++        break;
++      case proto::RULE_TYPE_STYLE:
++        ++result.skipped["cosmetic"];
++        break;
++      case proto::RULE_TYPE_URL: {
++        const proto::UrlRule rule = parser.url_rule().ToProtobuf();
++        if (indexer.AddUrlRule(rule)) {
++          ++result.rule_count;
++        } else {
++          ++result.skipped[DescribeUnusableRule(rule)];
++        }
++        break;
++      }
++      case proto::RULE_TYPE_UNSPECIFIED:
++        ++result.skipped[DescribeParseError(parser.parse_error())];
++        break;
++    }
++  }
++
++  indexer.Finish();
++  result.data = base::ToVector(indexer.data());
++  base::Extend(result.data,
++               base::U32ToLittleEndian(base::PersistentHash(indexer.data())));
++  return result;
++}
++
++}  // namespace oxygen::privacy
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/filtering/filter_list_compiler.h
+@@ -0,0 +1,40 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_PRIVACY_FILTERING_FILTER_LIST_COMPILER_H_
++#define CHROME_BROWSER_OXYGEN_PRIVACY_FILTERING_FILTER_LIST_COMPILER_H_
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include <map>
++#include <string>
++#include <string_view>
++#include <vector>
++
++namespace oxygen::privacy {
++
++struct CompiledFilterList {
++  CompiledFilterList();
++  CompiledFilterList(CompiledFilterList&&);
++  CompiledFilterList& operator=(CompiledFilterList&&);
++  ~CompiledFilterList();
++
++  // What FilterEngine reads: a subresource_filter::flat::IndexedRuleset and
++  // then its base::PersistentHash(), as 4 little-endian bytes.
++  std::vector<uint8_t> data;
++
++  size_t rule_count = 0;
++
++  // How many rules were left out, by the feature they need.
++  std::map<std::string, size_t> skipped;
++};
++
++// Compiles the text of a filter list such as EasyList. This runs at build time,
++// the browser only ever sees the result.
++CompiledFilterList CompileFilterList(std::string_view text);
++
++}  // namespace oxygen::privacy
++
++#endif  // CHROME_BROWSER_OXYGEN_PRIVACY_FILTERING_FILTER_LIST_COMPILER_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/filtering/filter_list_resources.grd
+@@ -0,0 +1,22 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<grit latest_public_release="0" current_release="1">
++  <outputs>
++    <output filename="grit/oxygen_filter_list_resources.h" type="rc_header">
++      <emit emit_type='prepend'></emit>
++    </output>
++    <output filename="oxygen_filter_list_resources.pak" type="data_package" />
++  </outputs>
++  <release seq="1">
++    <includes>
++      <!-- Not compressed, so FilterEngine can use the lists in place. -->
++      <include name="IDR_OXYGEN_FILTER_LIST_ADS"
++               file="${filter_list_dir}/easylist.bin"
++               use_base_dir="false"
++               type="BINDATA" />
++      <include name="IDR_OXYGEN_FILTER_LIST_TRACKERS"
++               file="${filter_list_dir}/easyprivacy.bin"
++               use_base_dir="false"
++               type="BINDATA" />
++    </includes>
++  </release>
++</grit>
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/filtering/filter_engine_unittest.cc
+@@ -0,0 +1,500 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/privacy/filtering/filter_engine.h"
++
++#include <optional>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "base/base_paths.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/json/json_reader.h"
++#include "base/logging.h"
++#include "base/path_service.h"
++#include "base/strings/string_split.h"
++#include "base/test/scoped_logging_settings.h"
++#include "base/timer/elapsed_timer.h"
++#include "base/values.h"
++#include "chrome/browser/oxygen/privacy/filtering/filter_list_compiler.h"
++#include "chrome/grit/oxygen_filter_list_resources.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "ui/base/resource/resource_bundle.h"
++#include "url/gurl.h"
++#include "url/origin.h"
++
++namespace oxygen::privacy {
++
++namespace {
++
++namespace proto = url_pattern_index::proto;
++
++constexpr FilterLists kAds = {FilterList::kAds};
++constexpr FilterLists kTrackers = {FilterList::kTrackers};
++constexpr FilterLists kBoth = {FilterList::kAds, FilterList::kTrackers};
++
++url::Origin MakeOrigin(std::string_view url) {
++  return url::Origin::Create(GURL(url));
++}
++
++struct Request {
++  std::string_view url;
++  proto::ElementType type = proto::ELEMENT_TYPE_SCRIPT;
++  std::string_view page = "https://www.example.com/";
++};
++
++bool ShouldBlock(const FilterEngine& engine,
++                 const Request& request,
++                 FilterLists lists = kBoth) {
++  return engine.ShouldBlock(GURL(request.url), MakeOrigin(request.page),
++                            request.type, lists);
++}
++
++// The semantics, on small lists.
++class FilterEngineTest : public testing::Test {
++ protected:
++  const FilterEngine& MakeEngine(std::string_view ads,
++                                 std::string_view trackers) {
++    ads_ = CompileFilterList(ads);
++    trackers_ = CompileFilterList(trackers);
++    return engine_.emplace(ads_.data, trackers_.data);
++  }
++
++ private:
++  CompiledFilterList ads_;
++  CompiledFilterList trackers_;
++  std::optional<FilterEngine> engine_;
++};
++
++TEST_F(FilterEngineTest, UsesOnlyTheGivenLists) {
++  const FilterEngine& engine = MakeEngine("||ad.test^", "||tracker.test^");
++  const Request ad = {"https://ad.test/a.js"};
++  const Request tracker = {"https://tracker.test/t.js"};
++
++  EXPECT_TRUE(ShouldBlock(engine, ad, kBoth));
++  EXPECT_TRUE(ShouldBlock(engine, ad, kAds));
++  EXPECT_FALSE(ShouldBlock(engine, ad, kTrackers));
++  EXPECT_FALSE(ShouldBlock(engine, ad, {}));
++
++  EXPECT_TRUE(ShouldBlock(engine, tracker, kBoth));
++  EXPECT_FALSE(ShouldBlock(engine, tracker, kAds));
++  EXPECT_TRUE(ShouldBlock(engine, tracker, kTrackers));
++}
++
++TEST_F(FilterEngineTest, ExceptionInOneListBeatsBlockingRuleInTheOther) {
++  const FilterEngine& engine =
++      MakeEngine("||one.test^\n@@||two.test/needed.js",
++                 "||two.test^\n@@||one.test/needed.js");
++
++  EXPECT_TRUE(ShouldBlock(engine, {"https://one.test/other.js"}));
++  EXPECT_FALSE(ShouldBlock(engine, {"https://one.test/needed.js"}));
++  EXPECT_TRUE(ShouldBlock(engine, {"https://two.test/other.js"}));
++  EXPECT_FALSE(ShouldBlock(engine, {"https://two.test/needed.js"}));
++
++  // An exception in a list that is switched off doesn't count.
++  EXPECT_TRUE(ShouldBlock(engine, {"https://one.test/needed.js"}, kAds));
++  EXPECT_TRUE(ShouldBlock(engine, {"https://two.test/needed.js"}, kTrackers));
++}
++
++TEST_F(FilterEngineTest, ThirdPartyOption) {
++  const FilterEngine& engine =
++      MakeEngine("||third.test^$third-party\n||first.test^$~third-party", "");
++
++  EXPECT_TRUE(ShouldBlock(engine, {"https://third.test/a.js"}));
++  EXPECT_FALSE(ShouldBlock(engine, {.url = "https://cdn.third.test/a.js",
++                                    .page = "https://www.third.test/"}));
++  EXPECT_FALSE(ShouldBlock(engine, {"https://first.test/a.js"}));
++  EXPECT_TRUE(ShouldBlock(engine, {.url = "https://cdn.first.test/a.js",
++                                   .page = "https://www.first.test/"}));
++
++  // A sandboxed document has no site of its own.
++  EXPECT_TRUE(engine.ShouldBlock(GURL("https://third.test/a.js"), url::Origin(),
++                                 proto::ELEMENT_TYPE_SCRIPT, kBoth));
++}
++
++TEST_F(FilterEngineTest, UsersOfASharedHostAreDifferentSites) {
++  const FilterEngine& engine = MakeEngine("||ads.github.io^$third-party", "");
++
++  EXPECT_TRUE(ShouldBlock(engine, {.url = "https://ads.github.io/a.js",
++                                   .page = "https://blog.github.io/"}));
++}
++
++TEST_F(FilterEngineTest, DomainOption) {
++  const FilterEngine& engine = MakeEngine(
++      "/banner.$domain=news.test|~mail.news.test\n/popover.$domain=~ok.test",
++      "");
++
++  EXPECT_TRUE(ShouldBlock(engine, {.url = "https://cdn.test/banner.js",
++                                   .page = "https://www.news.test/"}));
++  EXPECT_FALSE(ShouldBlock(engine, {.url = "https://cdn.test/banner.js",
++                                    .page = "https://mail.news.test/"}));
++  EXPECT_FALSE(ShouldBlock(engine, {"https://cdn.test/banner.js"}));
++
++  EXPECT_TRUE(ShouldBlock(engine, {"https://cdn.test/popover.js"}));
++  EXPECT_FALSE(ShouldBlock(engine, {.url = "https://cdn.test/popover.js",
++                                    .page = "https://ok.test/"}));
++}
++
++TEST_F(FilterEngineTest, ElementTypes) {
++  const FilterEngine& engine = MakeEngine(
++      "||media.test^$image,media\n||other.test^$~script\n||all.test^", "");
++
++  EXPECT_TRUE(
++      ShouldBlock(engine, {"https://media.test/a", proto::ELEMENT_TYPE_IMAGE}));
++  EXPECT_FALSE(ShouldBlock(
++      engine, {"https://media.test/a", proto::ELEMENT_TYPE_SCRIPT}));
++  EXPECT_FALSE(ShouldBlock(
++      engine, {"https://other.test/a", proto::ELEMENT_TYPE_SCRIPT}));
++  EXPECT_TRUE(ShouldBlock(
++      engine, {"https://other.test/a", proto::ELEMENT_TYPE_XMLHTTPREQUEST}));
++  for (proto::ElementType type :
++       {proto::ELEMENT_TYPE_SUBDOCUMENT, proto::ELEMENT_TYPE_PING,
++        proto::ELEMENT_TYPE_FONT, proto::ELEMENT_TYPE_OTHER}) {
++    EXPECT_TRUE(ShouldBlock(engine, {"https://all.test/a", type})) << type;
++  }
++  EXPECT_TRUE(ShouldBlock(
++      engine, {"wss://all.test/socket", proto::ELEMENT_TYPE_WEBSOCKET}));
++}
++
++TEST_F(FilterEngineTest, DocumentExceptions) {
++  const FilterEngine& engine = MakeEngine(
++      "/ad.js\n@@||exempt.test^$document\n"
++      "@@||widget.test^$document,domain=partner.test",
++      "");
++  auto is_exempt = [&](std::string_view url, std::string_view parent,
++                       FilterLists lists = kBoth) {
++    return engine.IsDocumentExempt(GURL(url), MakeOrigin(parent), lists);
++  };
++
++  EXPECT_TRUE(is_exempt("https://exempt.test/page", "https://exempt.test/"));
++  EXPECT_TRUE(is_exempt("https://exempt.test/page", "https://other.test/"));
++  EXPECT_FALSE(
++      is_exempt("https://exempt.test/page", "https://exempt.test/", kTrackers));
++  EXPECT_FALSE(is_exempt("https://other.test/page", "https://other.test/"));
++
++  EXPECT_TRUE(is_exempt("https://widget.test/", "https://partner.test/"));
++  EXPECT_FALSE(is_exempt("https://widget.test/", "https://other.test/"));
++
++  // It covers the page, not requests to that site from elsewhere.
++  EXPECT_TRUE(ShouldBlock(engine, {"https://exempt.test/ad.js"}));
++}
++
++TEST_F(FilterEngineTest, GenericBlockException) {
++  const FilterEngine& engine =
++      MakeEngine("/generic-ad.\n/specific-ad.$domain=site.test",
++                 "/generic-tracker.\n@@||site.test^$genericblock");
++
++  EXPECT_TRUE(ShouldBlock(engine, {"https://cdn.test/generic-ad.js"}));
++  for (std::string_view url : {"https://cdn.test/generic-ad.js",
++                               "https://cdn.test/generic-tracker.js"}) {
++    EXPECT_FALSE(
++        ShouldBlock(engine, {.url = url, .page = "https://site.test/"}))
++        << url;
++  }
++  EXPECT_TRUE(ShouldBlock(engine, {.url = "https://cdn.test/specific-ad.js",
++                                   .page = "https://site.test/"}));
++}
++
++TEST_F(FilterEngineTest, IgnoresFragmentsAndOtherSchemes) {
++  const FilterEngine& engine = MakeEngine("/ads/*", "");
++
++  EXPECT_TRUE(ShouldBlock(engine, {"https://cdn.test/ads/a.svg"}));
++  EXPECT_FALSE(ShouldBlock(engine, {"https://cdn.test/icons.svg#/ads/a"}));
++  EXPECT_FALSE(ShouldBlock(engine, {"data:text/plain,/ads/a"}));
++  EXPECT_FALSE(ShouldBlock(engine, {"chrome-extension://abc/ads/a.js"}));
++  EXPECT_FALSE(ShouldBlock(engine, {"not a url"}));
++}
++
++TEST_F(FilterEngineTest, MissingOrCorruptListsBlockNothing) {
++  const CompiledFilterList list =
++      CompileFilterList("||ad.test^\n@@||good.test^$document");
++  const Request ad = {"https://ad.test/a.js"};
++  ASSERT_TRUE(ShouldBlock(FilterEngine(list.data, {}), ad));
++
++  EXPECT_FALSE(ShouldBlock(FilterEngine({}, {}), ad));
++
++  const std::vector<uint8_t> garbage(list.data.size(), 0xAB);
++  EXPECT_FALSE(ShouldBlock(FilterEngine(garbage, garbage), ad));
++
++  const std::vector<uint8_t> zeroes(list.data.size(), 0);
++  EXPECT_FALSE(ShouldBlock(FilterEngine(zeroes, zeroes), ad));
++
++  const base::span<const uint8_t> whole(list.data);
++  EXPECT_FALSE(
++      ShouldBlock(FilterEngine(whole.first(whole.size() / 2), {}), ad));
++
++  // A broken list doesn't take the other one down with it.
++  EXPECT_TRUE(ShouldBlock(FilterEngine(garbage, list.data), ad));
++
++  // One bad byte is enough to reject a list, wherever it is. The matching code
++  // would crash on some of these.
++  logging::ScopedLoggingSettings logging_settings;
++  logging::SetMinLogLevel(logging::LOGGING_FATAL);
++  for (size_t i = 0; i < list.data.size(); ++i) {
++    std::vector<uint8_t> damaged = list.data;
++    damaged[i] ^= 0xFF;
++    EXPECT_FALSE(ShouldBlock(FilterEngine(damaged, {}), ad)) << i;
++  }
++}
++
++TEST_F(FilterEngineTest, ReadsUnalignedData) {
++  // Resources have no particular alignment in a .pak file.
++  const CompiledFilterList list = CompileFilterList("||ad.test^");
++  for (size_t offset = 0; offset < 8; ++offset) {
++    std::vector<uint8_t> shifted(offset);
++    shifted.insert(shifted.end(), list.data.begin(), list.data.end());
++    const FilterEngine engine(base::span(shifted).subspan(offset), {});
++    EXPECT_TRUE(ShouldBlock(engine, {"https://ad.test/a.js"})) << offset;
++  }
++}
++
++TEST(FilterListCompilerTest, CountsRulesItLeavesOut) {
++  const CompiledFilterList list = CompileFilterList(
++      "[Adblock Plus 2.0]\r\n"
++      "! Title: Test\r\n"
++      "||ad.test^\r\n"
++      "\r\n"
++      "@@||good.test^$document\r\n"
++      "##.ad\r\n"
++      "site.test#@#.ad\r\n"
++      "site.test#?#div:-abp-has(.ad)\r\n"
++      "site.test#$#abort-on-property-read ads\r\n"
++      "/ad[0-9]+/\r\n"
++      "||pop.test^$popup\r\n"
++      "||page.test^$document\r\n"
++      "||swap.test^$script,redirect=noop.js\r\n");
++  EXPECT_EQ(list.rule_count, 2u);
++  const std::map<std::string, size_t> expected = {
++      {"$document", 1},          {"$redirect", 1},
++      {"cosmetic", 4},           {"only $popup, $elemhide or $generichide", 1},
++      {"regular expression", 1},
++  };
++  EXPECT_EQ(list.skipped, expected);
++}
++
++// The lists that ship with the browser, on well-known URLs.
++class BundledFilterListsTest : public testing::Test {
++ protected:
++  // The resources stay loaded: FilterEngine::Get() keeps using them.
++  static void SetUpTestSuite() {
++    base::FilePath dir;
++    ASSERT_TRUE(base::PathService::Get(base::DIR_GEN_TEST_DATA_ROOT, &dir));
++    ui::ResourceBundle::InitSharedInstanceWithPakPath(
++        dir.AppendASCII("chrome").AppendASCII(
++            "oxygen_filter_list_resources.pak"));
++  }
++
++  const FilterEngine& engine() { return FilterEngine::Get(); }
++};
++
++TEST_F(BundledFilterListsTest, BlocksAds) {
++  const Request kRequests[] = {
++      {"https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"},
++      {"https://securepubads.g.doubleclick.net/tag/js/gpt.js"},
++      {"https://googleads.g.doubleclick.net/pagead/html/r20260101/zrt.html",
++       proto::ELEMENT_TYPE_SUBDOCUMENT},
++      {"https://c.amazon-adsystem.com/aax2/apstag.js"},
++      {"https://ib.adnxs.com/ut/v3/prebid", proto::ELEMENT_TYPE_XMLHTTPREQUEST},
++  };
++  for (const Request& request : kRequests) {
++    EXPECT_TRUE(ShouldBlock(engine(), request, kAds)) << request.url;
++    EXPECT_TRUE(ShouldBlock(engine(), request, kBoth)) << request.url;
++  }
++}
++
++TEST_F(BundledFilterListsTest, BlocksTrackers) {
++  const Request kRequests[] = {
++      {"https://www.google-analytics.com/analytics.js"},
++      {"https://www.google-analytics.com/g/collect?v=2&tid=G-X",
++       proto::ELEMENT_TYPE_PING},
++      {"https://www.googletagmanager.com/gtag/js?id=G-XXXX"},
++      {"https://connect.facebook.net/en_US/fbevents.js"},
++      {"https://www.facebook.com/tr?id=1&ev=PageView",
++       proto::ELEMENT_TYPE_IMAGE},
++      {"https://static.hotjar.com/c/hotjar-1.js?sv=6"},
++      {"https://www.clarity.ms/tag/abc"},
++      {"https://sb.scorecardresearch.com/beacon.js"},
++      {"https://cdn.segment.com/analytics.js/v1/key/analytics.min.js"},
++      {"https://cdn.mxpnl.com/libs/mixpanel-2-latest.min.js"},
++      // Ad networks, but listed for their tracking.
++      {"https://static.criteo.net/js/ld/publishertag.js"},
++      {"https://cdn.taboola.com/libtrc/example/loader.js"},
++      {"https://widgets.outbrain.com/outbrain.js"},
++  };
++  for (const Request& request : kRequests) {
++    EXPECT_TRUE(ShouldBlock(engine(), request, kTrackers)) << request.url;
++    EXPECT_TRUE(ShouldBlock(engine(), request, kBoth)) << request.url;
++  }
++}
++
++TEST_F(BundledFilterListsTest, KeepsTheListsApart) {
++  EXPECT_FALSE(ShouldBlock(
++      engine(), {"https://www.google-analytics.com/analytics.js"}, kAds));
++  EXPECT_FALSE(ShouldBlock(
++      engine(),
++      {"https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"},
++      kTrackers));
++}
++
++TEST_F(BundledFilterListsTest, BlocksFingerprintingServices) {
++  for (std::string_view url : {"https://fpjscdn.net/v3/key/loader_v3.11.1.js",
++                               "https://api.fpjs.io/?ci=js/3.11.1",
++                               "https://eu.api.fpjs.io/?ci=js/3.11.1"}) {
++    EXPECT_TRUE(ShouldBlock(engine(), {url}, kTrackers)) << url;
++    EXPECT_TRUE(ShouldBlock(engine(), {url, proto::ELEMENT_TYPE_XMLHTTPREQUEST},
++                            kTrackers))
++        << url;
++  }
++}
++
++TEST_F(BundledFilterListsTest, AllowsWhatPagesNeed) {
++  const Request kRequests[] = {
++      // Shared libraries and fonts.
++      {"https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.min.js"},
++      {"https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js"},
++      {"https://unpkg.com/react@18/umd/react.production.min.js"},
++      {"https://code.jquery.com/jquery-3.7.1.min.js"},
++      {"https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js"},
++      {"https://fonts.googleapis.com/css2?family=Inter",
++       proto::ELEMENT_TYPE_STYLESHEET},
++      {"https://fonts.gstatic.com/s/inter/v13/a.woff2",
++       proto::ELEMENT_TYPE_FONT},
++      // Sign-in.
++      {"https://accounts.google.com/gsi/client"},
++      {"https://accounts.google.com/o/oauth2/v2/auth?client_id=1",
++       proto::ELEMENT_TYPE_SUBDOCUMENT},
++      {"https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/"
++       "appleid.auth.js"},
++      {"https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
++       proto::ELEMENT_TYPE_SUBDOCUMENT},
++      // Payments.
++      {"https://js.stripe.com/v3/"},
++      {"https://js.stripe.com/v3/controller.html",
++       proto::ELEMENT_TYPE_SUBDOCUMENT},
++      {"https://api.stripe.com/v1/payment_methods",
++       proto::ELEMENT_TYPE_XMLHTTPREQUEST},
++      {"https://www.paypal.com/sdk/js?client-id=1"},
++      // Captchas.
++      {"https://www.google.com/recaptcha/api.js"},
++      {"https://www.google.com/recaptcha/api2/anchor?k=1",
++       proto::ELEMENT_TYPE_SUBDOCUMENT},
++      {"https://www.gstatic.com/recaptcha/releases/abc/recaptcha__en.js"},
++      {"https://challenges.cloudflare.com/turnstile/v0/api.js"},
++      {"https://js.hcaptcha.com/1/api.js"},
++      // Embedded media.
++      {"https://www.youtube.com/embed/dQw4w9WgXcQ",
++       proto::ELEMENT_TYPE_SUBDOCUMENT},
++      {"https://player.vimeo.com/video/76979871",
++       proto::ELEMENT_TYPE_SUBDOCUMENT},
++  };
++  for (const Request& request : kRequests) {
++    EXPECT_FALSE(ShouldBlock(engine(), request)) << request.url;
++  }
++}
++
++TEST_F(BundledFilterListsTest, AllowsOrdinaryFirstPartyRequests) {
++  const Request kRequests[] = {
++      {"https://www.example.com/static/js/main.4f1c.js"},
++      {"https://www.example.com/static/css/main.css",
++       proto::ELEMENT_TYPE_STYLESHEET},
++      {"https://static.example.com/images/header.webp",
++       proto::ELEMENT_TYPE_IMAGE},
++      {"https://api.example.com/v1/address?id=1",
++       proto::ELEMENT_TYPE_XMLHTTPREQUEST},
++      {"https://www.example.com/downloads/readme.html",
++       proto::ELEMENT_TYPE_SUBDOCUMENT},
++      {"https://github.githubassets.com/assets/app.js",
++       proto::ELEMENT_TYPE_SCRIPT, "https://github.com/"},
++      {"https://en.wikipedia.org/w/load.php?lang=en&modules=startup",
++       proto::ELEMENT_TYPE_SCRIPT, "https://en.wikipedia.org/wiki/Oxygen"},
++      {"https://upload.wikimedia.org/wikipedia/commons/a/a9/Example.jpg",
++       proto::ELEMENT_TYPE_IMAGE, "https://en.wikipedia.org/wiki/Oxygen"},
++      {"https://m.media-amazon.com/images/I/31abc.js",
++       proto::ELEMENT_TYPE_SCRIPT, "https://www.amazon.com/"},
++      {"https://www.youtube.com/s/player/abc/player_ias.vflset/en_US/base.js",
++       proto::ELEMENT_TYPE_SCRIPT, "https://www.youtube.com/"},
++      {"https://www.reddit.com/svc/shreddit/feeds/home-feed",
++       proto::ELEMENT_TYPE_XMLHTTPREQUEST, "https://www.reddit.com/"},
++  };
++  for (const Request& request : kRequests) {
++    EXPECT_FALSE(ShouldBlock(engine(), request)) << request.url;
++  }
++}
++
++TEST_F(BundledFilterListsTest, DocumentExemptions) {
++  const GURL exempt("https://optout.networkadvertising.org/");
++  EXPECT_TRUE(
++      engine().IsDocumentExempt(exempt, url::Origin::Create(exempt), kBoth));
++  EXPECT_FALSE(engine().IsDocumentExempt(exempt, url::Origin::Create(exempt),
++                                         kTrackers));
++  const GURL ordinary("https://www.example.com/");
++  EXPECT_FALSE(engine().IsDocumentExempt(ordinary,
++                                         url::Origin::Create(ordinary), kBoth));
++}
++
++// Replays the requests of the landing pages of 100 popular sites, recorded by
++// Chromium for its own ad filter.
++TEST_F(BundledFilterListsTest, RecordedPages) {
++  struct RecordedRequest {
++    GURL url;
++    url::Origin origin;
++    proto::ElementType type;
++  };
++
++  base::FilePath path;
++  ASSERT_TRUE(base::PathService::Get(base::DIR_SRC_TEST_DATA_ROOT, &path));
++  std::string text;
++  ASSERT_TRUE(base::ReadFileToString(
++      path.AppendASCII("components/subresource_filter/core/common/perftests/"
++                       "data/http_archive_top_100_page_requests"),
++      &text));
++  std::vector<RecordedRequest> requests;
++  for (std::string_view line : base::SplitStringPiece(
++           text, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
++    std::optional<base::DictValue> dict =
++        base::JSONReader::ReadDict(line, base::JSON_PARSE_RFC);
++    ASSERT_TRUE(dict);
++    const std::string& type = *dict->FindString("request_type");
++    requests.push_back({GURL(*dict->FindString("request_url")),
++                        url::Origin::Create(GURL(*dict->FindString("origin"))),
++                        type == "script"  ? proto::ELEMENT_TYPE_SCRIPT
++                        : type == "image" ? proto::ELEMENT_TYPE_IMAGE
++                        : type == "css"   ? proto::ELEMENT_TYPE_STYLESHEET
++                        : type == "html"  ? proto::ELEMENT_TYPE_SUBDOCUMENT
++                        : type == "font" ? proto::ELEMENT_TYPE_FONT
++                                         : proto::ELEMENT_TYPE_XMLHTTPREQUEST});
++  }
++  ASSERT_GT(requests.size(), 5000u);
++
++  const ui::ResourceBundle& bundle = ui::ResourceBundle::GetSharedInstance();
++  const base::ElapsedTimer load_timer;
++  const FilterEngine engine(
++      base::as_byte_span(bundle.GetRawDataResource(IDR_OXYGEN_FILTER_LIST_ADS)),
++      base::as_byte_span(
++          bundle.GetRawDataResource(IDR_OXYGEN_FILTER_LIST_TRACKERS)));
++  const base::TimeDelta load_time = load_timer.Elapsed();
++
++  size_t blocked = 0;
++  const base::ElapsedTimer timer;
++  for (const RecordedRequest& request : requests) {
++    blocked +=
++        engine.ShouldBlock(request.url, request.origin, request.type, kBoth);
++  }
++  const double average_us = timer.Elapsed().InMicrosecondsF() / requests.size();
++  LOG(INFO) << "Loaded the lists in " << load_time << "; " << average_us
++            << " us per request; blocked " << blocked << " of "
++            << requests.size();
++
++  // Popular pages are full of ads and trackers, but most of what they load is
++  // their own content.
++  EXPECT_GT(blocked, requests.size() / 10);
++  EXPECT_LT(blocked, requests.size() / 2);
++  EXPECT_LT(average_us, 1000);
++}
++
++}  // namespace
++
++}  // namespace oxygen::privacy
+--- a/chrome/chrome_paks.gni
++++ b/chrome/chrome_paks.gni
+@@ -281,6 +281,7 @@
+         "$root_gen_dir/chrome/support_tool_resources.pak",
+         "$root_gen_dir/chrome/tab_group_home_resources.pak",
+         "$root_gen_dir/chrome/tab_group_shared_resources.pak",
++        "$root_gen_dir/chrome/oxygen_filter_list_resources.pak",
+         "$root_gen_dir/chrome/oxygen_menu_resources.pak",
+         "$root_gen_dir/chrome/tab_search_resources.pak",
+         "$root_gen_dir/chrome/web_app_internals_resources.pak",
+@@ -298,6 +299,7 @@
+       deps += [
+         "//chrome/browser/actor/resources:browser_resources",
+         "//chrome/browser/indigo/resources:browser_resources",
++        "//chrome/browser/oxygen/privacy/filtering:resources",
+         "//chrome/browser/resources/contextual_cueing/internals:resources",
+         "//components/headless/command_handler",
+         "//content/browser/tracing:resources",
+--- a/tools/gritsettings/resource_ids.spec
++++ b/tools/gritsettings/resource_ids.spec
+@@ -1815,6 +1815,10 @@
+     "includes": [10300],
+   },
+ 
++  "chrome/browser/oxygen/privacy/filtering/filter_list_resources.grd": {
++    "includes": [10320],
++  },
++
+   "<(SHARED_INTERMEDIATE_DIR)/THIS_IS_A_PLACEHOLDER.grd": {
+     "META": {"sizes": {"includes": [800]}},
+     "includes": [12000],
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/network/link_cleaner.h
+@@ -0,0 +1,21 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_LINK_CLEANER_H_
++#define CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_LINK_CLEANER_H_
++
++#include <optional>
++
++class GURL;
++
++namespace oxygen::privacy {
++
++// Returns `url` without the query parameters that only exist to track clicks
++// and campaigns, or nullopt if it has none. Everything else in the URL keeps
++// its exact bytes and order.
++std::optional<GURL> RemoveTrackingParameters(const GURL& url);
++
++}  // namespace oxygen::privacy
++
++#endif  // CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_LINK_CLEANER_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/network/link_cleaner.cc
+@@ -0,0 +1,217 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/privacy/network/link_cleaner.h"
++
++#include <algorithm>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "base/containers/fixed_flat_set.h"
++#include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
++#include "url/gurl.h"
++
++namespace oxygen::privacy {
++
++namespace {
++
++// Google Analytics names, which nearly every other analytics tool reads too.
++constexpr std::string_view kCampaignPrefix = "utm_";
++
++// Names that mean the same tracker on every site. The sources are the vendors'
++// own documentation and the lists that AdGuard and ClearURLs publish. Names
++// that are only probably trackers stay out, and so do affiliate click IDs
++// (irclickid, cjevent, awc, ...): shops need those to credit a purchase.
++// Compared in lower case.
++constexpr auto kTrackers = base::MakeFixedFlatSet<std::string_view>({
++    "__s",  // Drip.
++    "_branch_match_id",
++    "_branch_referrer",
++    "_ga",  // Google Analytics cross-domain client ID.
++    "_gl",  // Google cross-domain linker.
++    "_openstat",
++    "action_object_map",  // Facebook.
++    "action_ref_map",
++    "action_type_map",
++    "dclid",
++    "ef_id",  // Adobe Advertising.
++    "fb_action_ids",
++    "fb_action_types",
++    "fb_ref",
++    "fb_source",
++    "fbclid",
++    "gad_campaignid",
++    "gad_source",
++    "gbraid",
++    "gclid",
++    "gclsrc",
++    "guce_referrer",  // Yahoo.
++    "guce_referrer_sig",
++    "hsa_acc",  // HubSpot ads.
++    "hsa_ad",
++    "hsa_cam",
++    "hsa_grp",
++    "hsa_kw",
++    "hsa_la",
++    "hsa_mt",
++    "hsa_net",
++    "hsa_ol",
++    "hsa_src",
++    "hsa_tgt",
++    "hsa_ver",
++    "igshid",
++    "li_fat_id",  // LinkedIn.
++    "msclkid",
++    "mtm_campaign",  // Matomo.
++    "mtm_cid",
++    "mtm_content",
++    "mtm_group",
++    "mtm_keyword",
++    "mtm_medium",
++    "mtm_placement",
++    "mtm_source",
++    "pk_campaign",  // Matomo, older names.
++    "pk_cid",
++    "pk_content",
++    "pk_keyword",
++    "pk_kwd",
++    "pk_medium",
++    "pk_source",
++    "piwik_campaign",
++    "piwik_keyword",
++    "piwik_kwd",
++    "rb_clickid",
++    "rdt_cid",  // Reddit.
++    "s_kwcid",  // Adobe Advertising.
++    "sccid",    // Snapchat.
++    "srsltid",  // Google Shopping.
++    "ttclid",
++    "twclid",
++    "unicorn_click_id",
++    "wbraid",
++    "wickedid",
++    "yclid",
++    "ysclid",
++});
++
++// Names that identify the person who received an e-mail.
++constexpr auto kEmailTrackers = base::MakeFixedFlatSet<std::string_view>({
++    "__hsfp",  // HubSpot.
++    "__hssc",
++    "__hstc",
++    "_hsenc",
++    "_hsmi",
++    "_kx",  // Klaviyo.
++    "hsctatracking",
++    "mc_cid",  // Mailchimp.
++    "mc_eid",
++    "mkt_tok",  // Marketo.
++    "ml_subscriber",
++    "ml_subscriber_hash",
++    "oly_anon_id",  // Omeda.
++    "oly_enc_id",
++    "vero_conv",
++    "vero_id",
++});
++
++// Share and click trackers whose names are too generic to remove elsewhere.
++struct SiteTracker {
++  std::string_view domain;
++  std::string_view name;
++  std::string_view path = "";  // Only where the path contains this.
++};
++constexpr SiteTracker kSiteTrackers[] = {
++    {"facebook.com", "__tn__"},
++    {"facebook.com", "mibextid"},
++    {"instagram.com", "igsh"},
++    {"linkedin.com", "lipi"},
++    {"linkedin.com", "trackingId"},
++    {"open.spotify.com", "si"},
++    {"reddit.com", "share_id"},
++    {"tiktok.com", "_d"},
++    {"tiktok.com", "_r"},
++    {"tiktok.com", "_t"},
++    {"tiktok.com", "share_app_id"},
++    {"tiktok.com", "share_iid"},
++    {"tiktok.com", "share_link_id"},
++    {"twitter.com", "ref_src"},
++    {"twitter.com", "ref_url"},
++    {"twitter.com", "s", "/status/"},
++    {"twitter.com", "t", "/status/"},
++    {"x.com", "ref_src"},
++    {"x.com", "ref_url"},
++    {"x.com", "s", "/status/"},
++    {"x.com", "t", "/status/"},
++    {"youtu.be", "si"},
++    {"youtube.com", "pp"},
++    {"youtube.com", "si"},
++};
++
++std::string_view GetName(std::string_view parameter) {
++  return parameter.substr(0, parameter.find('='));
++}
++
++// Amazon S3, Google Cloud Storage and CloudFront sign the whole query, so a
++// signed link stops working when any parameter goes missing.
++bool IsSigned(const std::vector<std::string_view>& parameters) {
++  return std::ranges::any_of(parameters, [](std::string_view parameter) {
++    const std::string_view name = GetName(parameter);
++    return base::EqualsCaseInsensitiveASCII(name, "x-amz-signature") ||
++           base::EqualsCaseInsensitiveASCII(name, "x-goog-signature") ||
++           base::EqualsCaseInsensitiveASCII(name, "key-pair-id");
++  });
++}
++
++// Unsubscribe and "view in browser" pages find out who the reader is from the
++// same parameters that track clicks.
++bool NeedsEmailRecipient(const GURL& url) {
++  const std::string resource = base::ToLowerASCII(url.PathForRequest());
++  return resource.contains("unsubscribe") || resource.contains("preference") ||
++         resource.contains("emailwebview");
++}
++
++bool IsTracker(const GURL& url, std::string_view name) {
++  const std::string lower_name = base::ToLowerASCII(name);
++  if (lower_name.starts_with(kCampaignPrefix) ||
++      kTrackers.contains(lower_name)) {
++    return true;
++  }
++  if (kEmailTrackers.contains(lower_name)) {
++    return !NeedsEmailRecipient(url);
++  }
++  return std::ranges::any_of(kSiteTrackers, [&](const SiteTracker& tracker) {
++    return tracker.name == name && url.DomainIs(tracker.domain) &&
++           url.path().contains(tracker.path);
++  });
++}
++
++}  // namespace
++
++std::optional<GURL> RemoveTrackingParameters(const GURL& url) {
++  if (!url.SchemeIsHTTPOrHTTPS() || !url.has_query()) {
++    return std::nullopt;
++  }
++
++  std::vector<std::string_view> parameters = base::SplitStringPiece(
++      url.query(), "&", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
++  if (IsSigned(parameters) ||
++      std::erase_if(parameters, [&url](std::string_view parameter) {
++        return IsTracker(url, GetName(parameter));
++      }) == 0) {
++    return std::nullopt;
++  }
++
++  const std::string query = base::JoinString(parameters, "&");
++  GURL::Replacements replacements;
++  if (query.empty()) {
++    replacements.ClearQuery();
++  } else {
++    replacements.SetQueryStr(query);
++  }
++  return url.ReplaceComponents(replacements);
++}
++
++}  // namespace oxygen::privacy
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/network/link_cleaner_unittest.cc
+@@ -0,0 +1,149 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/privacy/network/link_cleaner.h"
++
++#include <optional>
++#include <string>
++
++#include "testing/gtest/include/gtest/gtest.h"
++#include "url/gurl.h"
++
++namespace oxygen::privacy {
++
++namespace {
++
++// Returns the cleaned URL, or "unchanged".
++std::string Clean(const std::string& url) {
++  const std::optional<GURL> cleaned = RemoveTrackingParameters(GURL(url));
++  return cleaned ? cleaned->spec() : "unchanged";
++}
++
++}  // namespace
++
++TEST(LinkCleanerTest, RemovesTrackersOnAnySite) {
++  for (const char* name : {"utm_source", "utm_medium", "utm_anything_new",
++                           "UTM_Source", "fbclid",     "gclid",
++                           "GCLID",      "gbraid",     "wbraid",
++                           "dclid",      "msclkid",    "twclid",
++                           "ttclid",     "igshid",     "mc_eid",
++                           "mc_cid",     "_hsenc",     "_hsmi",
++                           "yclid",      "_openstat",  "vero_id",
++                           "oly_enc_id", "mkt_tok",    "ScCid",
++                           "_ga",        "_gl",        "hsCtaTracking",
++                           "__s",        "srsltid",    "li_fat_id",
++                           "pk_campaign"}) {
++    SCOPED_TRACE(name);
++    const std::string tracker = std::string(name) + "=abc123";
++    EXPECT_EQ(Clean("https://shop.test/p?" + tracker), "https://shop.test/p");
++    EXPECT_EQ(Clean("https://shop.test/p?id=1&" + tracker + "&size=m"),
++              "https://shop.test/p?id=1&size=m");
++  }
++}
++
++TEST(LinkCleanerTest, LeavesUrlsWithoutTrackersAlone) {
++  for (const char* url : {
++           "https://shop.test/",
++           "https://shop.test/?",
++           "https://shop.test/p?id=1&size=m",
++           // Trackers outside the query are somebody else's text.
++           "https://shop.test/utm_source=x",
++           "https://shop.test/p#utm_source=x",
++           "https://shop.test/p?id=1#?fbclid=x",
++           "https://shop.test/p?q=utm_source",
++           "https://shop.test/p?next=%2Fa%3Futm_source%3Dx%26fbclid%3Dy",
++           // Names that only contain or resemble a tracker.
++           "https://shop.test/p?my_utm_source=x&utmost=1&utm=1&gclid2=x&s=1",
++           "file:///p?utm_source=x",
++           "about:blank?utm_source=x",
++           "blob:https://shop.test/p?utm_source=x",
++           "",
++       }) {
++    EXPECT_EQ(Clean(url), "unchanged") << url;
++  }
++}
++
++TEST(LinkCleanerTest, KeepsWhatLoginPaymentAndAffiliatesNeed) {
++  for (const char* url : {
++           "https://id.test/authorize?client_id=a&redirect_uri=https%3A%2F%2Fx."
++           "test%2Fcb%3Futm_source%3Da&state=s&nonce=n&code_challenge=c",
++           "https://app.test/callback?code=abc&state=xyz&session_state=1",
++           "https://pay.test/checkout?token=EC-1&PayerID=2&session_id=cs_test",
++           "https://shop.test/p?irclickid=1&cjevent=2&awc=3&ranSiteID=4&tag=5"
++           "&aff_id=6&clickid=7&ref=8&cid=9",
++       }) {
++    EXPECT_EQ(Clean(url), "unchanged") << url;
++  }
++}
++
++TEST(LinkCleanerTest, KeepsTheRestOfTheUrlByteForByte) {
++  // Repeated, empty and valueless parameters, and unusual encodings.
++  EXPECT_EQ(Clean("https://u:p@shop.test:8443/a%20b/?z=1&a=&b&z=2&utm_id=x&&"
++                  "q=%C3%a9+%2B%20'/?:@&=v&a[]=1#frag?utm_source=y"),
++            GURL("https://u:p@shop.test:8443/a%20b/?z=1&a=&b&z=2&&"
++                 "q=%C3%a9+%2B%20'/?:@&=v&a[]=1#frag?utm_source=y")
++                .spec());
++  EXPECT_EQ(Clean("https://shop.test/?utm_source=a&utm_source=b&x=1"),
++            "https://shop.test/?x=1");
++  EXPECT_EQ(Clean("https://shop.test/?a=1&utm_source=x=y"),
++            "https://shop.test/?a=1");
++  EXPECT_EQ(Clean("https://shop.test/?utm_source&gclid=&x"),
++            "https://shop.test/?x");
++}
++
++TEST(LinkCleanerTest, DropsTheQuestionMarkWithTheLastParameter) {
++  EXPECT_EQ(Clean("https://shop.test/p?fbclid=x"), "https://shop.test/p");
++  EXPECT_EQ(Clean("https://shop.test/p?fbclid=x&"), "https://shop.test/p");
++  EXPECT_EQ(Clean("https://shop.test/p?fbclid=x#top"),
++            "https://shop.test/p#top");
++}
++
++TEST(LinkCleanerTest, RemovesSiteTrackersOnlyOnTheirSites) {
++  EXPECT_EQ(Clean("https://www.youtube.com/watch?v=abc&si=xyz&t=42s"),
++            "https://www.youtube.com/watch?v=abc&t=42s");
++  EXPECT_EQ(Clean("https://youtu.be/abc?si=xyz&t=42"),
++            "https://youtu.be/abc?t=42");
++  EXPECT_EQ(Clean("https://open.spotify.com/track/1?si=xyz"),
++            "https://open.spotify.com/track/1");
++  EXPECT_EQ(Clean("https://x.com/a/status/1?s=20&t=xyz"),
++            "https://x.com/a/status/1");
++  // Links in e-mails from X are signed.
++  EXPECT_EQ(Clean("https://twitter.com/i/redirect?url=a&t=1&sig=b"),
++            "unchanged");
++  EXPECT_EQ(Clean("https://www.instagram.com/p/1/?igsh=xyz"),
++            "https://www.instagram.com/p/1/");
++
++  EXPECT_EQ(Clean("https://shop.test/?si=1&s=2&t=3&igsh=4&pp=5"), "unchanged");
++  EXPECT_EQ(Clean("https://accounts.spotify.com/login?si=1"), "unchanged");
++  EXPECT_EQ(Clean("https://notyoutube.com/watch?si=1"), "unchanged");
++  EXPECT_EQ(Clean("https://youtube.com.evil.test/watch?si=1"), "unchanged");
++}
++
++TEST(LinkCleanerTest, KeepsEmailRecipientWhereThePageNeedsIt) {
++  EXPECT_EQ(Clean("https://go.test/UnsubscribePage.html?mkt_tok=1&utm_id=2"),
++            "https://go.test/UnsubscribePage.html?mkt_tok=1");
++  EXPECT_EQ(Clean("https://go.test/hs/manage-preferences?_hsenc=1"),
++            "unchanged");
++  EXPECT_EQ(Clean("https://go.test/index.php/email/emailWebview?mkt_tok=1"),
++            "unchanged");
++  EXPECT_EQ(Clean("https://go.test/offer?mkt_tok=1"), "https://go.test/offer");
++}
++
++TEST(LinkCleanerTest, KeepsSignedUrlsIntact) {
++  EXPECT_EQ(Clean("https://b.test/f?utm_source=x&X-Amz-Signature=1"),
++            "unchanged");
++  EXPECT_EQ(Clean("https://b.test/f?utm_source=x&X-Goog-Signature=1"),
++            "unchanged");
++  EXPECT_EQ(Clean("https://b.test/f?utm_source=x&Signature=1&Key-Pair-Id=2"),
++            "unchanged");
++}
++
++TEST(LinkCleanerTest, CleaningTwiceChangesNothing) {
++  const std::optional<GURL> cleaned = RemoveTrackingParameters(
++      GURL("https://shop.test/p?a=%27&utm_source=x&b='&fbclid=y"));
++  ASSERT_TRUE(cleaned);
++  EXPECT_EQ(RemoveTrackingParameters(*cleaned), std::nullopt);
++}
++
++}  // namespace oxygen::privacy
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/network/request_policy.h
+@@ -0,0 +1,137 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_REQUEST_POLICY_H_
++#define CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_REQUEST_POLICY_H_
++
++#include <memory>
++#include <optional>
++#include <vector>
++
++#include "chrome/browser/oxygen/privacy/filtering/filter_engine.h"
++#include "components/url_pattern_index/proto/rules.pb.h"
++#include "url/gurl.h"
++#include "url/origin.h"
++#include "url/scheme_host_port.h"
++
++class PrefService;
++
++namespace net {
++class IsolationInfo;
++}
++
++namespace network {
++struct ResourceRequest;
++}
++
++namespace oxygen::privacy {
++
++// The origin that stands for a document in the filter lists. Sandboxed
++// documents have an opaque origin, but are filtered like the site they came
++// from.
++url::Origin GetFilteringOrigin(const url::Origin& origin);
++
++// The filter lists that the user's switches turn on for a page. Empty for
++// anything but http(s) pages.
++FilterLists GetActiveFilterLists(const PrefService& prefs,
++                                 const GURL& top_level_url);
++
++// What the filter lists call this kind of request. ELEMENT_TYPE_UNSPECIFIED for
++// main frame navigations, which are never blocked.
++url_pattern_index::proto::ElementType GetElementType(
++    const network::ResourceRequest& request);
++
++bool IsMainFrameNavigation(const network::ResourceRequest& request);
++
++// Decides what happens to the requests of one URLLoaderFactory. The switches
++// are read for every request, because workers can outlive the page load after
++// which a toggle has to work.
++class RequestPolicy {
++ public:
++  struct Document {
++    GURL url;
++    url::Origin origin;  // From GetFilteringOrigin().
++  };
++
++  // What the policy needs from the rest of the browser.
++  class Delegate {
++   public:
++    virtual ~Delegate() = default;
++
++    // Returns null once the profile is gone.
++    virtual const PrefService* GetPrefs() const = 0;
++
++    // The document making the requests, followed by the ones it is embedded in
++    // up to the page. Empty if there is no frame.
++    virtual std::vector<Document> GetDocuments() const = 0;
++
++    // See FilterEngine.
++    virtual bool ShouldBlock(const GURL& url,
++                             const url::Origin& document_origin,
++                             url_pattern_index::proto::ElementType type,
++                             FilterLists lists) const = 0;
++    virtual bool IsDocumentExempt(const GURL& document_url,
++                                  const url::Origin& parent_origin,
++                                  FilterLists lists) const = 0;
++  };
++
++  // Where the requests come from.
++  struct Page {
++    // Describes requests that have no frame to ask: those of shared and service
++    // workers, and Early Hints preloads, which start before the page commits.
++    static Page WithoutFrame(const url::Origin& request_initiator,
++                             const net::IsolationInfo& isolation_info);
++
++    // The page in the address bar, whose site the protections follow. If empty,
++    // each request says which page it belongs to.
++    GURL top_level_url;
++
++    // The document or worker making the requests, from GetFilteringOrigin().
++    // Requests are only blocked if it is an http(s) origin, so it stays opaque
++    // for main frame navigations.
++    url::Origin document_origin;
++
++    // For main frame navigations, the page that is being left.
++    GURL current_url;
++  };
++
++  RequestPolicy(Page page, std::unique_ptr<Delegate> delegate);
++  RequestPolicy(RequestPolicy&&);
++  RequestPolicy& operator=(RequestPolicy&&);
++  ~RequestPolicy();
++
++  // Whether `request`, or a redirect of it, could be blocked or cleaned.
++  bool MayAffect(const network::ResourceRequest& request) const;
++
++  bool ShouldBlock(const network::ResourceRequest& request) const;
++
++  // The same for what is not a URL request, such as a WebSocket.
++  bool ShouldBlock(const GURL& url,
++                   url_pattern_index::proto::ElementType type) const;
++
++  // Whether a connection opened to `server` before any request asks for it
++  // (<link rel=preconnect>, dns-prefetch) would only serve blocked requests.
++  // Only rules that block the whole server count.
++  bool ShouldBlockConnection(const url::SchemeHostPort& server) const;
++
++  // Returns the URL to load instead if `request` is a main frame navigation to
++  // a link with tracking parameters.
++  std::optional<GURL> GetCleanedUrl(
++      const network::ResourceRequest& request) const;
++
++ private:
++  GURL GetTopLevelUrl(const network::ResourceRequest& request) const;
++  FilterLists GetFilterLists(const GURL& top_level_url) const;
++  bool IsBlocked(const GURL& url,
++                 url_pattern_index::proto::ElementType type,
++                 const GURL& top_level_url) const;
++  bool IsExempt(const GURL& top_level_url, FilterLists lists) const;
++
++  Page page_;
++  std::unique_ptr<Delegate> delegate_;
++};
++
++}  // namespace oxygen::privacy
++
++#endif  // CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_REQUEST_POLICY_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/network/request_policy.cc
+@@ -0,0 +1,264 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/privacy/network/request_policy.h"
++
++#include <algorithm>
++#include <utility>
++
++#include "chrome/browser/oxygen/privacy/network/link_cleaner.h"
++#include "chrome/browser/oxygen/privacy/oxygen_privacy_prefs.h"
++#include "net/base/isolation_info.h"
++#include "net/base/load_flags.h"
++#include "net/http/http_request_headers.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "services/network/public/mojom/fetch_api.mojom-shared.h"
++
++namespace oxygen::privacy {
++
++bool IsMainFrameNavigation(const network::ResourceRequest& request) {
++  return request.destination == network::mojom::RequestDestination::kDocument &&
++         request.mode == network::mojom::RequestMode::kNavigate;
++}
++
++url::Origin GetFilteringOrigin(const url::Origin& origin) {
++  return url::Origin::Create(
++      origin.GetTupleOrPrecursorTupleIfOpaque().GetURL());
++}
++
++FilterLists GetActiveFilterLists(const PrefService& prefs,
++                                 const GURL& top_level_url) {
++  FilterLists lists;
++  if (!top_level_url.SchemeIsHTTPOrHTTPS()) {
++    return lists;
++  }
++  if (IsProtectionEnabled(prefs, Protection::kAdBlocking)) {
++    lists.Put(FilterList::kAds);
++  }
++  if (IsProtectionEnabled(prefs, Protection::kTrackerBlocking)) {
++    lists.Put(FilterList::kTrackers);
++  }
++  // Every request gets here, so the site is only looked up once.
++  if (!lists.empty() && !AreProtectionsEnabledForSite(prefs, top_level_url)) {
++    lists.Clear();
++  }
++  return lists;
++}
++
++url_pattern_index::proto::ElementType GetElementType(
++    const network::ResourceRequest& request) {
++  using network::mojom::RequestDestination;
++  switch (request.destination) {
++    case RequestDestination::kDocument:
++      // A speculative prefetch is something the page does on its own. If the
++      // user does open the link, the navigation makes a new request.
++      return request.load_flags & net::LOAD_PREFETCH
++                 ? url_pattern_index::proto::ELEMENT_TYPE_OTHER
++                 : url_pattern_index::proto::ELEMENT_TYPE_UNSPECIFIED;
++    case RequestDestination::kFrame:
++    case RequestDestination::kIframe:
++    case RequestDestination::kFencedframe:
++      return url_pattern_index::proto::ELEMENT_TYPE_SUBDOCUMENT;
++    case RequestDestination::kScript:
++    case RequestDestination::kJson:
++    case RequestDestination::kText:
++    case RequestDestination::kAudioWorklet:
++    case RequestDestination::kPaintWorklet:
++    case RequestDestination::kWorker:
++    case RequestDestination::kSharedWorker:
++    case RequestDestination::kServiceWorker:
++      return url_pattern_index::proto::ELEMENT_TYPE_SCRIPT;
++    case RequestDestination::kStyle:
++    case RequestDestination::kXslt:
++      return url_pattern_index::proto::ELEMENT_TYPE_STYLESHEET;
++    case RequestDestination::kImage:
++      return url_pattern_index::proto::ELEMENT_TYPE_IMAGE;
++    case RequestDestination::kFont:
++      return url_pattern_index::proto::ELEMENT_TYPE_FONT;
++    case RequestDestination::kAudio:
++    case RequestDestination::kVideo:
++    case RequestDestination::kTrack:
++      return url_pattern_index::proto::ELEMENT_TYPE_MEDIA;
++    case RequestDestination::kObject:
++    case RequestDestination::kEmbed:
++      return url_pattern_index::proto::ELEMENT_TYPE_OBJECT;
++    case RequestDestination::kWebBundle:
++      return url_pattern_index::proto::ELEMENT_TYPE_WEBBUNDLE;
++    case RequestDestination::kEmpty:
++      // A fetch() can be keepalive too, so it has to be checked first.
++      if (request.is_fetch_like_api) {
++        return url_pattern_index::proto::ELEMENT_TYPE_XMLHTTPREQUEST;
++      }
++      // navigator.sendBeacon() and <a ping>.
++      if (request.keepalive) {
++        return url_pattern_index::proto::ELEMENT_TYPE_PING;
++      }
++      return url_pattern_index::proto::ELEMENT_TYPE_OTHER;
++    case RequestDestination::kManifest:
++    case RequestDestination::kReport:
++    case RequestDestination::kWebIdentity:
++    case RequestDestination::kCompressionDictionary:
++    case RequestDestination::kSpeculationRules:
++    case RequestDestination::kEmailVerification:
++      return url_pattern_index::proto::ELEMENT_TYPE_OTHER;
++  }
++}
++
++// static
++RequestPolicy::Page RequestPolicy::Page::WithoutFrame(
++    const url::Origin& request_initiator,
++    const net::IsolationInfo& isolation_info) {
++  Page page;
++  page.document_origin = GetFilteringOrigin(request_initiator);
++  if (const std::optional<url::Origin>& top_frame_origin =
++          isolation_info.top_frame_origin()) {
++    page.top_level_url = GetFilteringOrigin(*top_frame_origin).GetURL();
++  }
++  return page;
++}
++
++RequestPolicy::RequestPolicy(Page page, std::unique_ptr<Delegate> delegate)
++    : page_(std::move(page)), delegate_(std::move(delegate)) {}
++
++RequestPolicy::RequestPolicy(RequestPolicy&&) = default;
++RequestPolicy& RequestPolicy::operator=(RequestPolicy&&) = default;
++RequestPolicy::~RequestPolicy() = default;
++
++bool RequestPolicy::MayAffect(const network::ResourceRequest& request) const {
++  if (!request.url.SchemeIsHTTPOrHTTPS()) {
++    return false;
++  }
++  if (IsMainFrameNavigation(request)) {
++    const PrefService* prefs = delegate_->GetPrefs();
++    if (prefs &&
++        IsProtectionEnabled(*prefs, Protection::kTrackingParameterStripping)) {
++      return true;
++    }
++  }
++  return GetElementType(request) !=
++             url_pattern_index::proto::ELEMENT_TYPE_UNSPECIFIED &&
++         !GetFilterLists(GetTopLevelUrl(request)).empty();
++}
++
++bool RequestPolicy::ShouldBlock(const network::ResourceRequest& request) const {
++  const url_pattern_index::proto::ElementType type = GetElementType(request);
++  return type != url_pattern_index::proto::ELEMENT_TYPE_UNSPECIFIED &&
++         request.url.SchemeIsHTTPOrHTTPS() &&
++         IsBlocked(request.url, type, GetTopLevelUrl(request));
++}
++
++bool RequestPolicy::ShouldBlock(
++    const GURL& url,
++    url_pattern_index::proto::ElementType type) const {
++  return IsBlocked(url, type, page_.top_level_url);
++}
++
++bool RequestPolicy::ShouldBlockConnection(
++    const url::SchemeHostPort& server) const {
++  // A connection doesn't say what it is for, so the server's root is checked
++  // for the kinds of requests that trackers and ads make. Blocking a hint only
++  // costs the time it would have saved.
++  using url_pattern_index::proto::ElementType;
++  static constexpr ElementType kTypes[] = {
++      ElementType::ELEMENT_TYPE_SCRIPT, ElementType::ELEMENT_TYPE_IMAGE,
++      ElementType::ELEMENT_TYPE_XMLHTTPREQUEST,
++      ElementType::ELEMENT_TYPE_SUBDOCUMENT, ElementType::ELEMENT_TYPE_PING};
++  const GURL url = server.GetURL();
++  return url.SchemeIsHTTPOrHTTPS() &&
++         std::ranges::any_of(kTypes, [&](ElementType type) {
++           return IsBlocked(url, type, page_.top_level_url);
++         });
++}
++
++std::optional<GURL> RequestPolicy::GetCleanedUrl(
++    const network::ResourceRequest& request) const {
++  if (!IsMainFrameNavigation(request) ||
++      request.method != net::HttpRequestHeaders::kGetMethod) {
++    return std::nullopt;
++  }
++  const PrefService* prefs = delegate_->GetPrefs();
++  if (!prefs ||
++      !IsProtectionActive(*prefs, Protection::kTrackingParameterStripping,
++                          request.url)) {
++    return std::nullopt;
++  }
++  std::optional<GURL> cleaned_url = RemoveTrackingParameters(request.url);
++  if (!cleaned_url) {
++    return std::nullopt;
++  }
++
++  // Some sites insist on a tracking parameter and add it back when it is
++  // missing. Give in then, or the page would never load. A server does it with
++  // a redirect ...
++  if (std::ranges::contains(request.navigation_redirect_chain, *cleaned_url)) {
++    return std::nullopt;
++  }
++  // ... and a script by navigating away from the page that just loaded.
++  const GURL& current_url =
++      page_.current_url.is_empty() ? request.referrer : page_.current_url;
++  if (request.request_initiator &&
++      request.request_initiator->IsSameOriginWith(*cleaned_url) &&
++      current_url.EqualsIgnoringRef(*cleaned_url)) {
++    return std::nullopt;
++  }
++  return cleaned_url;
++}
++
++GURL RequestPolicy::GetTopLevelUrl(
++    const network::ResourceRequest& request) const {
++  if (!page_.top_level_url.is_empty()) {
++    return page_.top_level_url;
++  }
++  if (request.trusted_params) {
++    if (const std::optional<url::Origin>& top_frame_origin =
++            request.trusted_params->isolation_info.top_frame_origin()) {
++      return GetFilteringOrigin(*top_frame_origin).GetURL();
++    }
++  }
++  return page_.document_origin.GetURL();
++}
++
++FilterLists RequestPolicy::GetFilterLists(const GURL& top_level_url) const {
++  const PrefService* prefs = delegate_->GetPrefs();
++  if (!prefs || !page_.document_origin.GetURL().SchemeIsHTTPOrHTTPS()) {
++    return {};
++  }
++  return GetActiveFilterLists(*prefs, top_level_url);
++}
++
++bool RequestPolicy::IsBlocked(const GURL& url,
++                              url_pattern_index::proto::ElementType type,
++                              const GURL& top_level_url) const {
++  const FilterLists lists = GetFilterLists(top_level_url);
++  return !lists.empty() &&
++         delegate_->ShouldBlock(url, page_.document_origin, type, lists) &&
++         !IsExempt(top_level_url, lists);
++}
++
++// A $document exception covers everything inside the document it names.
++bool RequestPolicy::IsExempt(const GURL& top_level_url,
++                             FilterLists lists) const {
++  const Document requester = {page_.document_origin.GetURL(),
++                              page_.document_origin};
++  std::vector<Document> documents = delegate_->GetDocuments();
++  if (documents.empty()) {
++    documents = {requester,
++                 {top_level_url, url::Origin::Create(top_level_url)}};
++  } else if (documents.front().origin != page_.document_origin) {
++    // The new document is already loading its resources, but the browser has
++    // not heard of its commit. The frame still reports the old one.
++    documents.front() = requester;
++  }
++
++  for (size_t i = 0; i < documents.size(); ++i) {
++    // The page itself has no parent and counts as its own.
++    const Document& parent = documents[std::min(i + 1, documents.size() - 1)];
++    if (delegate_->IsDocumentExempt(documents[i].url, parent.origin, lists)) {
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace oxygen::privacy
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/network/filtering_url_loader_factory.h
+@@ -0,0 +1,76 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_FILTERING_URL_LOADER_FACTORY_H_
++#define CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_FILTERING_URL_LOADER_FACTORY_H_
++
++#include <memory>
++#include <set>
++
++#include "base/containers/unique_ptr_adapters.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/memory/self_deleting.h"
++#include "base/task/sequenced_task_runner.h"
++#include "chrome/browser/oxygen/privacy/network/request_policy.h"
++#include "mojo/public/cpp/bindings/receiver_set.h"
++#include "mojo/public/cpp/bindings/remote.h"
++#include "services/network/public/mojom/url_loader_factory.mojom.h"
++
++namespace network {
++class URLLoaderFactoryBuilder;
++}
++
++namespace oxygen::privacy {
++
++// Sits in front of another URLLoaderFactory and applies a RequestPolicy to
++// every request and every redirect. Requests the policy cannot affect are
++// handed to the other factory untouched.
++//
++// Deletes itself when nobody can send it requests and the last one is done. It
++// holds no pointers to the profile or the frame, so it may outlive both.
++class FilteringURLLoaderFactory : public network::mojom::URLLoaderFactory,
++                                  public base::SelfDeleting {
++ public:
++  // Create with base::MakeSelfDeleting(). `task_runner` runs the Mojo endpoints
++  // and may be null for the default one.
++  FilteringURLLoaderFactory(
++      network::URLLoaderFactoryBuilder& factory_builder,
++      RequestPolicy policy,
++      scoped_refptr<base::SequencedTaskRunner> task_runner,
++      base::SelfDeletingPassKey key);
++  FilteringURLLoaderFactory(const FilteringURLLoaderFactory&) = delete;
++  FilteringURLLoaderFactory& operator=(const FilteringURLLoaderFactory&) =
++      delete;
++
++ private:
++  class Request;
++
++  ~FilteringURLLoaderFactory() override;
++
++  // network::mojom::URLLoaderFactory:
++  void CreateLoaderAndStart(
++      mojo::PendingReceiver<network::mojom::URLLoader> loader_receiver,
++      int32_t request_id,
++      uint32_t options,
++      const network::ResourceRequest& request,
++      mojo::PendingRemote<network::mojom::URLLoaderClient> client,
++      const net::MutableNetworkTrafficAnnotationTag& traffic_annotation)
++      override;
++  void Clone(mojo::PendingReceiver<network::mojom::URLLoaderFactory>
++                 factory_receiver) override;
++
++  void OnTargetFactoryDisconnected();
++  void RemoveRequest(Request* request);
++  void DeleteIfUnused();
++
++  const RequestPolicy policy_;
++  const scoped_refptr<base::SequencedTaskRunner> task_runner_;
++  mojo::ReceiverSet<network::mojom::URLLoaderFactory> receivers_;
++  mojo::Remote<network::mojom::URLLoaderFactory> target_factory_;
++  std::set<std::unique_ptr<Request>, base::UniquePtrComparator> requests_;
++};
++
++}  // namespace oxygen::privacy
++
++#endif  // CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_FILTERING_URL_LOADER_FACTORY_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/network/filtering_url_loader_factory.cc
+@@ -0,0 +1,353 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/privacy/network/filtering_url_loader_factory.h"
++
++#include <optional>
++#include <string>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/memory/raw_ref.h"
++#include "base/time/time.h"
++#include "mojo/public/cpp/base/big_buffer.h"
++#include "mojo/public/cpp/bindings/receiver.h"
++#include "net/base/net_errors.h"
++#include "net/http/http_status_code.h"
++#include "net/traffic_annotation/network_traffic_annotation.h"
++#include "net/url_request/redirect_info.h"
++#include "net/url_request/redirect_util.h"
++#include "services/network/public/cpp/http_request_headers_update_params.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "services/network/public/cpp/url_loader_completion_status.h"
++#include "services/network/public/cpp/url_loader_factory_builder.h"
++#include "services/network/public/mojom/early_hints.mojom.h"
++#include "services/network/public/mojom/url_loader.mojom.h"
++#include "services/network/public/mojom/url_response_head.mojom.h"
++
++namespace oxygen::privacy {
++
++namespace {
++
++// Whether the client can ask for the target of a redirect. Navigations are
++// marked as manual, but the browser process follows their redirects.
++bool CanFollowRedirects(const network::ResourceRequest& request) {
++  return request.redirect_mode == network::mojom::RedirectMode::kFollow ||
++         request.mode == network::mojom::RequestMode::kNavigate;
++}
++
++network::URLLoaderCompletionStatus GetBlockedStatus(
++    const network::ResourceRequest& request) {
++  network::URLLoaderCompletionStatus status(net::ERR_BLOCKED_BY_CLIENT);
++  // Leaves no broken image or empty frame behind.
++  const url_pattern_index::proto::ElementType type = GetElementType(request);
++  status.should_collapse_initiator =
++      type == url_pattern_index::proto::ELEMENT_TYPE_IMAGE ||
++      type == url_pattern_index::proto::ELEMENT_TYPE_SUBDOCUMENT;
++  return status;
++}
++
++}  // namespace
++
++// A request that may be redirected, and therefore has to be watched until its
++// response arrives.
++class FilteringURLLoaderFactory::Request
++    : public network::mojom::URLLoader,
++      public network::mojom::URLLoaderClient {
++ public:
++  Request(FilteringURLLoaderFactory& factory,
++          mojo::PendingReceiver<network::mojom::URLLoader> loader_receiver,
++          int32_t request_id,
++          uint32_t options,
++          const network::ResourceRequest& request,
++          mojo::PendingRemote<network::mojom::URLLoaderClient> client,
++          const net::MutableNetworkTrafficAnnotationTag& traffic_annotation)
++      : factory_(factory),
++        request_id_(request_id),
++        options_(options),
++        request_(request),
++        traffic_annotation_(traffic_annotation),
++        loader_receiver_(this,
++                         std::move(loader_receiver),
++                         factory.task_runner_),
++        client_(std::move(client), factory.task_runner_),
++        target_client_receiver_(this) {
++    loader_receiver_.set_disconnect_with_reason_handler(
++        base::BindOnce(&Request::OnLoaderDisconnected, base::Unretained(this)));
++    client_.set_disconnect_handler(
++        base::BindOnce(&Request::Remove, base::Unretained(this)));
++  }
++  Request(const Request&) = delete;
++  Request& operator=(const Request&) = delete;
++  ~Request() override = default;
++
++  // Loads `request_.url`, unless the policy objects. May delete `this`.
++  void Start() {
++    if (!HandleByPolicy()) {
++      StartTargetLoader();
++    }
++  }
++
++  // network::mojom::URLLoader:
++  void FollowRedirect(
++      network::HttpRequestHeadersUpdateParams headers_update_params,
++      const std::optional<GURL>& new_url) override {
++    // The client may be a compromised renderer. The network service checks the
++    // same things, but would blame the browser process, which forwards the
++    // call.
++    if (!pending_redirect_ ||
++        (new_url &&
++         (!new_url->is_valid() || new_url->has_username() ||
++          new_url->has_password() ||
++          !url::IsSameOriginWith(*new_url, pending_redirect_->new_url)))) {
++      Complete(network::URLLoaderCompletionStatus(net::ERR_INVALID_ARGUMENT));
++      return;
++    }
++
++    net::RedirectInfo redirect_info =
++        *std::exchange(pending_redirect_, std::nullopt);
++    if (new_url) {
++      redirect_info.new_url = *new_url;
++    }
++    UpdateRequest(redirect_info, headers_update_params);
++
++    // The network service has only reported the redirect so far, so blocking
++    // the request here keeps it from contacting the new server.
++    if (HandleByPolicy()) {
++      return;
++    }
++    if (target_loader_) {
++      target_loader_->FollowRedirect(std::move(headers_update_params), new_url);
++    } else {
++      StartTargetLoader();
++    }
++  }
++
++  void SetPriority(net::RequestPriority priority,
++                   int32_t intra_priority_value) override {
++    request_.priority = priority;
++    if (target_loader_) {
++      target_loader_->SetPriority(priority, intra_priority_value);
++    }
++  }
++
++  // network::mojom::URLLoaderClient:
++  void OnReceiveEarlyHints(network::mojom::EarlyHintsPtr early_hints) override {
++    client_->OnReceiveEarlyHints(std::move(early_hints));
++  }
++
++  void OnReceiveResponse(
++      network::mojom::URLResponseHeadPtr head,
++      mojo::ScopedDataPipeConsumerHandle body,
++      std::optional<mojo_base::BigBuffer> cached_metadata) override {
++    client_->OnReceiveResponse(std::move(head), std::move(body),
++                               std::move(cached_metadata));
++  }
++
++  void OnReceiveRedirect(const net::RedirectInfo& redirect_info,
++                         network::mojom::URLResponseHeadPtr head) override {
++    pending_redirect_ = redirect_info;
++    client_->OnReceiveRedirect(redirect_info, std::move(head));
++  }
++
++  void OnUploadProgress(int64_t current_position,
++                        int64_t total_size,
++                        OnUploadProgressCallback callback) override {
++    client_->OnUploadProgress(current_position, total_size,
++                              std::move(callback));
++  }
++
++  void OnTransferSizeUpdated(int32_t transfer_size_diff) override {
++    client_->OnTransferSizeUpdated(transfer_size_diff);
++  }
++
++  void OnComplete(const network::URLLoaderCompletionStatus& status) override {
++    Complete(status);
++  }
++
++ private:
++  // Returns false if the request may go ahead. May delete `this`.
++  bool HandleByPolicy() {
++    if (std::optional<GURL> cleaned_url =
++            factory_->policy_.GetCleanedUrl(request_)) {
++      RedirectTo(*cleaned_url);
++      return true;
++    }
++    if (factory_->policy_.ShouldBlock(request_)) {
++      Complete(GetBlockedStatus(request_));
++      return true;
++    }
++    return false;
++  }
++
++  void StartTargetLoader() {
++    if (!factory_->target_factory_) {
++      Remove();
++      return;
++    }
++    // Sending a request moves the observers in its trusted params out of it,
++    // even through a const reference. Send a copy, because a redirect to a link
++    // that needs cleaning starts over with `request_`.
++    factory_->target_factory_->CreateLoaderAndStart(
++        target_loader_.BindNewPipeAndPassReceiver(factory_->task_runner_),
++        request_id_, options_, network::ResourceRequest(request_),
++        target_client_receiver_.BindNewPipeAndPassRemote(
++            factory_->task_runner_),
++        traffic_annotation_);
++    target_client_receiver_.set_disconnect_handler(
++        base::BindOnce(&Request::Remove, base::Unretained(this)));
++  }
++
++  // Tells the client that the server redirected it to `url`, without asking the
++  // server. The client then commits `url`, so it is what the address bar, the
++  // history and a reload use.
++  void RedirectTo(const GURL& url) {
++    // If a real redirect led here, its loader must not go on to the old URL.
++    target_loader_.reset();
++    target_client_receiver_.reset();
++
++    pending_redirect_ = net::RedirectInfo::ComputeRedirectInfo(
++        request_.method, request_.url, request_.site_for_cookies,
++        request_.update_first_party_url_on_redirect
++            ? net::RedirectInfo::FirstPartyURLPolicy::UPDATE_URL_ON_REDIRECT
++            : net::RedirectInfo::FirstPartyURLPolicy::NEVER_CHANGE_URL,
++        request_.referrer_policy, request_.referrer.spec(),
++        request_.request_initiator, net::HTTP_TEMPORARY_REDIRECT, url,
++        /*referrer_policy_header=*/std::nullopt,
++        /*insecure_scheme_was_upgraded=*/false);
++
++    auto head = network::mojom::URLResponseHead::New();
++    head->request_start = base::TimeTicks::Now();
++    head->response_start = head->request_start;
++    head->encoded_data_length = 0;
++    head->headers = net::RedirectUtil::SynthesizeRedirectHeaders(
++        url, net::RedirectUtil::ResponseCode::REDIRECT_307_TEMPORARY_REDIRECT,
++        "Tracking parameters removed", request_.headers);
++    client_->OnReceiveRedirect(*pending_redirect_, std::move(head));
++  }
++
++  // Makes `request_` describe the request for the target of a redirect.
++  void UpdateRequest(
++      const net::RedirectInfo& redirect_info,
++      const network::HttpRequestHeadersUpdateParams& headers_update_params) {
++    bool should_clear_body = false;
++    net::RedirectUtil::UpdateHttpRequest(
++        request_.url, request_.method, redirect_info,
++        /*removed_headers=*/std::nullopt, /*modified_headers=*/std::nullopt,
++        &request_.headers, &should_clear_body);
++    if (should_clear_body) {
++      request_.request_body.reset();
++    }
++    headers_update_params.Apply(request_.headers, request_.cors_exempt_headers);
++    request_.UpdateOnRedirect(redirect_info);
++    if (!request_.navigation_redirect_chain.empty()) {
++      request_.navigation_redirect_chain.push_back(request_.url);
++    }
++  }
++
++  void OnLoaderDisconnected(uint32_t custom_reason,
++                            const std::string& description) {
++    if (target_loader_) {
++      target_loader_.ResetWithReason(custom_reason, description);
++    }
++    Remove();
++  }
++
++  // Both delete `this`.
++  void Complete(const network::URLLoaderCompletionStatus& status) {
++    client_->OnComplete(status);
++    Remove();
++  }
++  void Remove() { factory_->RemoveRequest(this); }
++
++  // Owns `this`.
++  const raw_ref<FilteringURLLoaderFactory> factory_;
++
++  const int32_t request_id_;
++  const uint32_t options_;
++  network::ResourceRequest request_;
++  const net::MutableNetworkTrafficAnnotationTag traffic_annotation_;
++
++  // The last redirect the client was told about, until it follows it.
++  std::optional<net::RedirectInfo> pending_redirect_;
++
++  mojo::Receiver<network::mojom::URLLoader> loader_receiver_;
++  mojo::Remote<network::mojom::URLLoaderClient> client_;
++  mojo::Remote<network::mojom::URLLoader> target_loader_;
++  mojo::Receiver<network::mojom::URLLoaderClient> target_client_receiver_;
++};
++
++FilteringURLLoaderFactory::FilteringURLLoaderFactory(
++    network::URLLoaderFactoryBuilder& factory_builder,
++    RequestPolicy policy,
++    scoped_refptr<base::SequencedTaskRunner> task_runner,
++    base::SelfDeletingPassKey key)
++    : base::SelfDeleting(key),
++      policy_(std::move(policy)),
++      task_runner_(std::move(task_runner)) {
++  auto [receiver, target_factory] = factory_builder.Append();
++  receivers_.Add(this, std::move(receiver), task_runner_);
++  receivers_.set_disconnect_handler(base::BindRepeating(
++      &FilteringURLLoaderFactory::DeleteIfUnused, base::Unretained(this)));
++  target_factory_.Bind(std::move(target_factory), task_runner_);
++  target_factory_.set_disconnect_handler(
++      base::BindOnce(&FilteringURLLoaderFactory::OnTargetFactoryDisconnected,
++                     base::Unretained(this)));
++}
++
++FilteringURLLoaderFactory::~FilteringURLLoaderFactory() = default;
++
++void FilteringURLLoaderFactory::CreateLoaderAndStart(
++    mojo::PendingReceiver<network::mojom::URLLoader> loader_receiver,
++    int32_t request_id,
++    uint32_t options,
++    const network::ResourceRequest& request,
++    mojo::PendingRemote<network::mojom::URLLoaderClient> client,
++    const net::MutableNetworkTrafficAnnotationTag& traffic_annotation) {
++  if (policy_.MayAffect(request)) {
++    if (CanFollowRedirects(request)) {
++      auto filtered_request = std::make_unique<Request>(
++          *this, std::move(loader_receiver), request_id, options, request,
++          std::move(client), traffic_annotation);
++      Request* const filtered_request_ptr = filtered_request.get();
++      requests_.insert(std::move(filtered_request));
++      filtered_request_ptr->Start();
++      return;
++    }
++    if (policy_.ShouldBlock(request)) {
++      mojo::Remote<network::mojom::URLLoaderClient>(std::move(client))
++          ->OnComplete(GetBlockedStatus(request));
++      return;
++    }
++  }
++  target_factory_->CreateLoaderAndStart(std::move(loader_receiver), request_id,
++                                        options, request, std::move(client),
++                                        traffic_annotation);
++}
++
++void FilteringURLLoaderFactory::Clone(
++    mojo::PendingReceiver<network::mojom::URLLoaderFactory> factory_receiver) {
++  receivers_.Add(this, std::move(factory_receiver), task_runner_);
++}
++
++// Passes the disconnection on, because workers rely on it to notice that the
++// network service crashed.
++void FilteringURLLoaderFactory::OnTargetFactoryDisconnected() {
++  target_factory_.reset();
++  receivers_.Clear();
++  DeleteIfUnused();
++}
++
++void FilteringURLLoaderFactory::RemoveRequest(Request* request) {
++  requests_.erase(requests_.find(request));
++  DeleteIfUnused();
++}
++
++void FilteringURLLoaderFactory::DeleteIfUnused() {
++  if (receivers_.empty() && requests_.empty()) {
++    delete this;
++  }
++}
++
++}  // namespace oxygen::privacy
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/network/filtering_url_loader_factory_unittest.cc
+@@ -0,0 +1,773 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/privacy/network/filtering_url_loader_factory.h"
++
++#include <algorithm>
++#include <memory>
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/memory/raw_ref.h"
++#include "base/memory/self_deleting.h"
++#include "base/test/task_environment.h"
++#include "chrome/browser/oxygen/privacy/network/request_policy.h"
++#include "chrome/browser/oxygen/privacy/oxygen_privacy_prefs.h"
++#include "components/sync_preferences/testing_pref_service_syncable.h"
++#include "mojo/public/cpp/bindings/remote.h"
++#include "net/base/isolation_info.h"
++#include "net/base/load_flags.h"
++#include "net/base/net_errors.h"
++#include "net/http/http_response_headers.h"
++#include "net/http/http_status_code.h"
++#include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
++#include "net/url_request/redirect_info.h"
++#include "services/network/public/cpp/http_request_headers_update_params.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "services/network/public/cpp/url_loader_factory_builder.h"
++#include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
++#include "services/network/public/mojom/url_response_head.mojom.h"
++#include "services/network/test/test_url_loader_client.h"
++#include "services/network/test/test_url_loader_factory.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "url/gurl.h"
++#include "url/origin.h"
++
++namespace oxygen::privacy {
++
++namespace {
++
++using network::mojom::RequestDestination;
++
++constexpr char kPage[] = "https://news.test/";
++constexpr char kWidget[] = "https://widget.test/";
++
++url::Origin OriginOf(const std::string& url) {
++  return url::Origin::Create(GURL(url));
++}
++
++RequestPolicy::Document DocumentAt(const std::string& url) {
++  return {GURL(url), OriginOf(url)};
++}
++
++net::IsolationInfo IsolationInfoFor(const url::Origin& top_frame,
++                                    const url::Origin& frame) {
++  return net::IsolationInfo::Create(net::IsolationInfo::RequestType::kOther,
++                                    top_frame, frame, net::SiteForCookies());
++}
++
++RequestPolicy::Page NewsPage() {
++  RequestPolicy::Page page;
++  page.top_level_url = GURL(kPage);
++  page.document_origin = OriginOf(kPage);
++  return page;
++}
++
++// A third-party frame on kPage.
++RequestPolicy::Page WidgetOnNewsPage() {
++  RequestPolicy::Page page = NewsPage();
++  page.document_origin = OriginOf(kWidget);
++  return page;
++}
++
++network::ResourceRequest Subresource(const std::string& url,
++                                     RequestDestination destination) {
++  network::ResourceRequest request;
++  request.url = GURL(url);
++  request.destination = destination;
++  request.request_initiator = OriginOf(kPage);
++  return request;
++}
++
++network::ResourceRequest AdScript() {
++  return Subresource("https://ads.test/a.js", RequestDestination::kScript);
++}
++
++network::ResourceRequest Navigation(const std::string& url,
++                                    RequestDestination destination) {
++  network::ResourceRequest request;
++  request.url = GURL(url);
++  request.navigation_redirect_chain = {request.url};
++  request.destination = destination;
++  request.mode = network::mojom::RequestMode::kNavigate;
++  request.redirect_mode = network::mojom::RedirectMode::kManual;
++  request.update_first_party_url_on_redirect = true;
++  request.site_for_cookies = net::SiteForCookies::FromUrl(request.url);
++  return request;
++}
++
++network::ResourceRequest MainFrameNavigation(const std::string& url) {
++  return Navigation(url, RequestDestination::kDocument);
++}
++
++// Stands in for the browser and the filter lists.
++struct FakeBrowser {
++  sync_preferences::TestingPrefServiceSyncable prefs;
++  bool profile_exists = true;
++  std::vector<RequestPolicy::Document> documents;
++
++  // $document exceptions, and the parent the last one was looked up for.
++  std::vector<GURL> exempt_documents;
++  url::Origin last_parent_origin;
++};
++
++class FakeDelegate : public RequestPolicy::Delegate {
++ public:
++  explicit FakeDelegate(FakeBrowser& browser) : browser_(browser) {}
++
++  // RequestPolicy::Delegate:
++  const PrefService* GetPrefs() const override {
++    return browser_->profile_exists ? &browser_->prefs : nullptr;
++  }
++  std::vector<RequestPolicy::Document> GetDocuments() const override {
++    return browser_->documents;
++  }
++  bool ShouldBlock(const GURL& url,
++                   const url::Origin& document_origin,
++                   url_pattern_index::proto::ElementType type,
++                   FilterLists lists) const override {
++    return (lists.Has(FilterList::kAds) && url.DomainIs("ads.test")) ||
++           (lists.Has(FilterList::kTrackers) && url.DomainIs("tracker.test"));
++  }
++  bool IsDocumentExempt(const GURL& document_url,
++                        const url::Origin& parent_origin,
++                        FilterLists lists) const override {
++    browser_->last_parent_origin = parent_origin;
++    return std::ranges::contains(browser_->exempt_documents, document_url);
++  }
++
++ private:
++  const raw_ref<FakeBrowser> browser_;
++};
++
++}  // namespace
++
++class FilteringURLLoaderFactoryTest : public testing::Test {
++ public:
++  FilteringURLLoaderFactoryTest() {
++    RegisterProfilePrefs(browser_.prefs.registry());
++  }
++
++ protected:
++  // What the page sees of one request.
++  struct Load {
++    bool IsBlocked() const {
++      return client.has_received_completion() &&
++             client.completion_status().error_code ==
++                 net::ERR_BLOCKED_BY_CLIENT;
++    }
++
++    mojo::Remote<network::mojom::URLLoader> loader;
++    network::TestURLLoaderClient client;
++  };
++
++  void CreateFactory(RequestPolicy::Page page) {
++    network::URLLoaderFactoryBuilder builder;
++    AppendProxy(builder, std::move(page));
++    factory_ = std::move(builder).Finish(
++        scoped_refptr<network::SharedURLLoaderFactory>(
++            network_.GetSafeWeakWrapper()));
++  }
++
++  void AppendProxy(network::URLLoaderFactoryBuilder& builder,
++                   RequestPolicy::Page page) {
++    base::MakeSelfDeleting<FilteringURLLoaderFactory>(
++        builder,
++        RequestPolicy(std::move(page),
++                      std::make_unique<FakeDelegate>(browser_)),
++        /*task_runner=*/nullptr);
++  }
++
++  std::unique_ptr<Load> Start(const network::ResourceRequest& request) {
++    auto load = std::make_unique<Load>();
++    factory_->CreateLoaderAndStart(
++        load->loader.BindNewPipeAndPassReceiver(), /*request_id=*/7,
++        /*options=*/0, request, load->client.CreateRemote(),
++        net::MutableNetworkTrafficAnnotationTag(TRAFFIC_ANNOTATION_FOR_TESTS));
++    RunUntilIdle();
++    return load;
++  }
++
++  bool IsBlocked(const network::ResourceRequest& request) {
++    return Start(request)->IsBlocked();
++  }
++  bool IsRedirected(const network::ResourceRequest& request) {
++    return Start(request)->client.has_received_redirect();
++  }
++
++  // Makes the server answer the last request with a redirect to `url`.
++  void RedirectFromServer(const std::string& url) {
++    net::RedirectInfo redirect_info;
++    redirect_info.status_code = net::HTTP_FOUND;
++    redirect_info.new_method = "GET";
++    redirect_info.new_url = GURL(url);
++    redirect_info.new_site_for_cookies =
++        net::SiteForCookies::FromUrl(redirect_info.new_url);
++    network_.pending_requests()->back().client->OnReceiveRedirect(
++        redirect_info, network::mojom::URLResponseHead::New());
++    RunUntilIdle();
++  }
++
++  void Follow(Load& load) {
++    load.client.ClearHasReceivedRedirect();
++    load.loader->FollowRedirect(network::HttpRequestHeadersUpdateParams(),
++                                /*new_url=*/std::nullopt);
++    RunUntilIdle();
++  }
++
++  void RunUntilIdle() { task_environment_.RunUntilIdle(); }
++
++  // The URLs of all requests sent to the network service, oldest first.
++  // Redirects that it follows itself are not in here.
++  std::vector<std::string> NetworkUrls() {
++    std::vector<std::string> urls;
++    for (const auto& pending : *network_.pending_requests()) {
++      urls.push_back(pending.request.url.spec());
++    }
++    return urls;
++  }
++
++  // How many redirects of the last request the network service has followed.
++  size_t FollowedByNetwork() {
++    return network_.pending_requests()
++        ->back()
++        .test_url_loader->follow_redirect_params()
++        .size();
++  }
++
++  base::test::TaskEnvironment task_environment_;
++  FakeBrowser browser_;
++  network::TestURLLoaderFactory network_{/*observe_loader_requests=*/true};
++  scoped_refptr<network::SharedURLLoaderFactory> factory_;
++};
++
++TEST_F(FilteringURLLoaderFactoryTest, AllowedRequestReachesPage) {
++  CreateFactory(NewsPage());
++  auto load =
++      Start(Subresource("https://cdn.test/a.js", RequestDestination::kScript));
++  EXPECT_EQ(NetworkUrls(), std::vector<std::string>{"https://cdn.test/a.js"});
++  EXPECT_EQ(network_.pending_requests()->back().request_id, 7);
++
++  ASSERT_TRUE(network_.SimulateResponseForPendingRequest(
++      "https://cdn.test/a.js", "body"));
++  load->client.RunUntilComplete();
++  EXPECT_TRUE(load->client.has_received_response());
++  EXPECT_EQ(load->client.completion_status().error_code, net::OK);
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, BlocksAdsAndTrackers) {
++  CreateFactory(NewsPage());
++  auto ad = Start(AdScript());
++  EXPECT_TRUE(ad->IsBlocked());
++  EXPECT_FALSE(ad->client.completion_status().should_collapse_initiator);
++  EXPECT_TRUE(IsBlocked(
++      Subresource("https://tracker.test/t", RequestDestination::kEmpty)));
++  EXPECT_TRUE(NetworkUrls().empty());
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, CollapsesBlockedImagesAndFrames) {
++  CreateFactory(NewsPage());
++  for (const auto& request :
++       {Subresource("https://ads.test/a.png", RequestDestination::kImage),
++        Navigation("https://ads.test/", RequestDestination::kIframe)}) {
++    auto load = Start(request);
++    EXPECT_TRUE(load->IsBlocked());
++    EXPECT_TRUE(load->client.completion_status().should_collapse_initiator);
++  }
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, BlocksRedirectBeforeContactingTracker) {
++  CreateFactory(NewsPage());
++  auto load =
++      Start(Subresource("https://news.test/r", RequestDestination::kImage));
++  RedirectFromServer("https://cdn.test/r");
++  ASSERT_TRUE(load->client.has_received_redirect());
++  Follow(*load);
++  EXPECT_EQ(FollowedByNetwork(), 1u);
++  EXPECT_FALSE(load->client.has_received_completion());
++
++  RedirectFromServer("https://tracker.test/pixel");
++  Follow(*load);
++  EXPECT_TRUE(load->IsBlocked());
++  EXPECT_TRUE(load->client.completion_status().should_collapse_initiator);
++  EXPECT_EQ(NetworkUrls(), std::vector<std::string>{"https://news.test/r"});
++  EXPECT_EQ(FollowedByNetwork(), 1u);
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, BlocksSubframeRedirect) {
++  CreateFactory(NewsPage());
++  auto load =
++      Start(Navigation("https://cdn.test/f", RequestDestination::kIframe));
++  RedirectFromServer("https://ads.test/f");
++  Follow(*load);
++  EXPECT_TRUE(load->IsBlocked());
++  EXPECT_EQ(FollowedByNetwork(), 0u);
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, ChecksRequestsThatCannotBeRedirected) {
++  CreateFactory(NewsPage());
++  network::ResourceRequest request = AdScript();
++  request.redirect_mode = network::mojom::RedirectMode::kError;
++  EXPECT_TRUE(IsBlocked(request));
++
++  request.url = GURL("https://cdn.test/a");
++  auto allowed = Start(request);
++  EXPECT_FALSE(allowed->client.has_received_completion());
++  EXPECT_EQ(NetworkUrls(), std::vector<std::string>{"https://cdn.test/a"});
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, EachSwitchControlsItsList) {
++  SetProtectionEnabled(browser_.prefs, Protection::kAdBlocking, false);
++  CreateFactory(NewsPage());
++  EXPECT_FALSE(IsBlocked(AdScript()));
++  EXPECT_TRUE(IsBlocked(
++      Subresource("https://tracker.test/t.js", RequestDestination::kScript)));
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, SiteSwitchFollowsTopLevelPage) {
++  CreateFactory(WidgetOnNewsPage());
++  SetProtectionsEnabledForSite(browser_.prefs, GURL(kWidget), false);
++  EXPECT_TRUE(IsBlocked(AdScript()));
++  SetProtectionsEnabledForSite(browser_.prefs, GURL("https://www.news.test/"),
++                               false);
++  EXPECT_FALSE(IsBlocked(AdScript()));
++}
++
++// A service worker can keep its factory while the user flips a switch and
++// reloads the page.
++TEST_F(FilteringURLLoaderFactoryTest, SwitchesApplyToExistingFactory) {
++  CreateFactory(NewsPage());
++  EXPECT_TRUE(IsBlocked(AdScript()));
++  SetProtectionsEnabledForSite(browser_.prefs, GURL(kPage), false);
++  EXPECT_FALSE(IsBlocked(AdScript()));
++  SetProtectionsEnabledForSite(browser_.prefs, GURL(kPage), true);
++  EXPECT_TRUE(IsBlocked(AdScript()));
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, ExemptParentCoversChild) {
++  browser_.documents = {DocumentAt("https://widget.test/w"),
++                        DocumentAt("https://news.test/story")};
++  CreateFactory(WidgetOnNewsPage());
++  EXPECT_TRUE(IsBlocked(AdScript()));
++  browser_.exempt_documents = {GURL("https://news.test/story")};
++  EXPECT_FALSE(IsBlocked(AdScript()));
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, ExemptChildDoesNotCoverParent) {
++  browser_.exempt_documents = {GURL("https://widget.test/w")};
++
++  browser_.documents = {DocumentAt("https://news.test/story")};
++  CreateFactory(NewsPage());
++  EXPECT_TRUE(IsBlocked(AdScript()));
++
++  browser_.documents = {DocumentAt("https://widget.test/w"),
++                        DocumentAt("https://news.test/story")};
++  CreateFactory(WidgetOnNewsPage());
++  EXPECT_FALSE(IsBlocked(AdScript()));
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, ExemptPageCoversNestedFrame) {
++  browser_.documents = {DocumentAt("https://widget.test/w"),
++                        DocumentAt("https://middle.test/m"),
++                        DocumentAt("https://news.test/story")};
++  browser_.exempt_documents = {GURL("https://news.test/story")};
++  CreateFactory(WidgetOnNewsPage());
++  EXPECT_FALSE(IsBlocked(AdScript()));
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, PageCountsAsItsOwnParent) {
++  browser_.documents = {DocumentAt("https://widget.test/w"),
++                        DocumentAt("https://news.test/story")};
++  CreateFactory(WidgetOnNewsPage());
++  EXPECT_TRUE(IsBlocked(AdScript()));
++  EXPECT_EQ(browser_.last_parent_origin, OriginOf(kPage));
++}
++
++// The browser may still report the previous document of the frame.
++TEST_F(FilteringURLLoaderFactoryTest, ExemptionOfPreviousDocumentDoesNotCount) {
++  browser_.documents = {DocumentAt("https://previous.test/p")};
++  browser_.exempt_documents = {GURL("https://previous.test/p")};
++  CreateFactory(NewsPage());
++  EXPECT_TRUE(IsBlocked(AdScript()));
++  browser_.exempt_documents = {GURL(kPage)};
++  EXPECT_FALSE(IsBlocked(AdScript()));
++}
++
++// Early Hints preloads have no frame. The site comes from the isolation info,
++// the document from the tentative origin.
++TEST_F(FilteringURLLoaderFactoryTest, FiltersEarlyHints) {
++  const url::Origin origin = OriginOf(kPage);
++  CreateFactory(RequestPolicy::Page::WithoutFrame(
++      origin, IsolationInfoFor(origin, origin)));
++  EXPECT_TRUE(IsBlocked(AdScript()));
++  EXPECT_FALSE(IsBlocked(
++      Subresource("https://cdn.test/a.js", RequestDestination::kScript)));
++
++  browser_.exempt_documents = {GURL(kPage)};
++  EXPECT_FALSE(IsBlocked(AdScript()));
++  browser_.exempt_documents.clear();
++
++  SetProtectionsEnabledForSite(browser_.prefs, GURL(kPage), false);
++  EXPECT_FALSE(IsBlocked(AdScript()));
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, WorkerWithoutFrameFollowsTopLevelSite) {
++  CreateFactory(RequestPolicy::Page::WithoutFrame(
++      OriginOf(kWidget), IsolationInfoFor(OriginOf(kPage), OriginOf(kWidget))));
++  EXPECT_TRUE(IsBlocked(AdScript()));
++
++  browser_.exempt_documents = {GURL(kPage)};
++  EXPECT_FALSE(IsBlocked(AdScript()));
++  browser_.exempt_documents.clear();
++
++  SetProtectionsEnabledForSite(browser_.prefs, GURL(kPage), false);
++  EXPECT_FALSE(IsBlocked(AdScript()));
++}
++
++// The browser process fetches service worker scripts with a factory that has no
++// isolation info. Each request carries its own.
++TEST_F(FilteringURLLoaderFactoryTest, TakesSiteFromRequestIfFactoryHasNone) {
++  CreateFactory(RequestPolicy::Page::WithoutFrame(OriginOf(kWidget),
++                                                  net::IsolationInfo()));
++  network::ResourceRequest request =
++      Subresource("https://ads.test/sw.js", RequestDestination::kServiceWorker);
++  request.trusted_params.emplace();
++  request.trusted_params->isolation_info =
++      IsolationInfoFor(OriginOf(kPage), OriginOf(kWidget));
++  EXPECT_TRUE(IsBlocked(request));
++  SetProtectionsEnabledForSite(browser_.prefs, GURL(kPage), false);
++  EXPECT_FALSE(IsBlocked(request));
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, FiltersSandboxedDocuments) {
++  const url::Origin sandboxed = OriginOf(kPage).DeriveNewOpaqueOrigin();
++  CreateFactory(RequestPolicy::Page::WithoutFrame(
++      sandboxed, IsolationInfoFor(sandboxed, sandboxed)));
++  EXPECT_TRUE(IsBlocked(AdScript()));
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, OnlyFiltersWebPagesAndWebRequests) {
++  RequestPolicy::Page page = NewsPage();
++  page.document_origin = url::Origin();
++  CreateFactory(page);
++  EXPECT_FALSE(IsBlocked(AdScript()));
++
++  page = NewsPage();
++  page.top_level_url = GURL("chrome://settings/");
++  CreateFactory(page);
++  EXPECT_FALSE(IsBlocked(AdScript()));
++
++  CreateFactory(NewsPage());
++  EXPECT_FALSE(IsBlocked(
++      Subresource("chrome://ads.test/a.js", RequestDestination::kScript)));
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, NeverBlocksMainFrame) {
++  // Even where everything else from these sites is blocked.
++  CreateFactory(NewsPage());
++  auto load = Start(MainFrameNavigation("https://ads.test/"));
++  EXPECT_EQ(NetworkUrls(), std::vector<std::string>{"https://ads.test/"});
++  RedirectFromServer("https://tracker.test/");
++  Follow(*load);
++  EXPECT_FALSE(load->client.has_received_completion());
++  EXPECT_EQ(FollowedByNetwork(), 1u);
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, CleansLinkBeforeContactingServer) {
++  CreateFactory(RequestPolicy::Page());
++  network::ResourceRequest request =
++      MainFrameNavigation("https://shop.test/p?id=1&utm_source=mail#top");
++  request.request_initiator = OriginOf(kPage);
++  request.referrer = GURL(kPage);
++  request.referrer_policy =
++      net::ReferrerPolicy::REDUCE_GRANULARITY_ON_TRANSITION_CROSS_ORIGIN;
++  request.has_user_gesture = true;
++  request.headers.SetHeader("X-Kept", "1");
++  auto load = Start(request);
++
++  EXPECT_TRUE(NetworkUrls().empty());
++  ASSERT_TRUE(load->client.has_received_redirect());
++  const net::RedirectInfo& redirect = load->client.redirect_info();
++  const GURL cleaned("https://shop.test/p?id=1#top");
++  EXPECT_EQ(redirect.new_url, cleaned);
++  EXPECT_EQ(redirect.new_method, "GET");
++  EXPECT_EQ(redirect.status_code, net::HTTP_TEMPORARY_REDIRECT);
++  std::string location;
++  EXPECT_TRUE(load->client.response_head()->headers->IsRedirect(&location));
++  EXPECT_EQ(location, cleaned.spec());
++
++  // The server gets the same request as if the link had been clean.
++  Follow(*load);
++  ASSERT_EQ(network_.pending_requests()->size(), 1u);
++  const network::ResourceRequest& sent =
++      network_.pending_requests()->back().request;
++  EXPECT_EQ(sent.url, cleaned);
++  EXPECT_EQ(sent.method, "GET");
++  EXPECT_EQ(sent.referrer, request.referrer);
++  EXPECT_EQ(sent.referrer_policy, request.referrer_policy);
++  EXPECT_EQ(sent.request_initiator, request.request_initiator);
++  EXPECT_TRUE(sent.has_user_gesture);
++  EXPECT_TRUE(sent.site_for_cookies.IsEquivalent(request.site_for_cookies));
++  EXPECT_TRUE(sent.headers.HasHeader("X-Kept"));
++  EXPECT_EQ(sent.navigation_redirect_chain,
++            (std::vector<GURL>{request.url, cleaned}));
++
++  ASSERT_TRUE(
++      network_.SimulateResponseForPendingRequest(cleaned.spec(), "body"));
++  load->client.RunUntilComplete();
++  EXPECT_EQ(load->client.completion_status().error_code, net::OK);
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, AppliesHeaderChangesToCleanedRequest) {
++  CreateFactory(RequestPolicy::Page());
++  network::ResourceRequest request =
++      MainFrameNavigation("https://shop.test/?gclid=1");
++  request.headers.SetHeader("X-Old", "1");
++  auto load = Start(request);
++  network::HttpRequestHeadersUpdateParams params;
++  params.removed_headers = {"X-Old"};
++  params.modified_headers.SetHeader("X-New", "2");
++  load->loader->FollowRedirect(std::move(params), /*new_url=*/std::nullopt);
++  RunUntilIdle();
++  ASSERT_EQ(NetworkUrls(), std::vector<std::string>{"https://shop.test/"});
++  const net::HttpRequestHeaders& headers =
++      network_.pending_requests()->back().request.headers;
++  EXPECT_FALSE(headers.HasHeader("X-Old"));
++  EXPECT_EQ(headers.GetHeader("X-New"), "2");
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, CleansTrackersAddedByRedirect) {
++  CreateFactory(RequestPolicy::Page());
++  network::ResourceRequest request =
++      MainFrameNavigation("https://short.test/x");
++  request.trusted_params.emplace();
++  auto cookie_observer =
++      request.trusted_params->cookie_observer.InitWithNewPipeAndPassReceiver();
++  auto load = Start(request);
++  RedirectFromServer("https://shop.test/p?utm_source=short");
++  Follow(*load);
++
++  // The client is sent on once more, and the old loader is gone.
++  ASSERT_TRUE(load->client.has_received_redirect());
++  EXPECT_EQ(load->client.redirect_info().new_url, GURL("https://shop.test/p"));
++  EXPECT_EQ(FollowedByNetwork(), 0u);
++  EXPECT_FALSE(network_.pending_requests()->back().client.is_connected());
++
++  Follow(*load);
++  EXPECT_EQ(NetworkUrls(), (std::vector<std::string>{"https://short.test/x",
++                                                     "https://shop.test/p"}));
++  EXPECT_EQ(
++      network_.pending_requests()->back().request.navigation_redirect_chain,
++      (std::vector<GURL>{GURL("https://short.test/x"),
++                         GURL("https://shop.test/p?utm_source=short"),
++                         GURL("https://shop.test/p")}));
++
++  // Without its observers, the page could not ask for a password, among others.
++  const auto& trusted_params =
++      network_.pending_requests()->back().request.trusted_params;
++  ASSERT_TRUE(trusted_params);
++  EXPECT_TRUE(trusted_params->cookie_observer.is_valid());
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, GivesInToServerThatInsistsOnTracker) {
++  CreateFactory(RequestPolicy::Page());
++  auto load = Start(MainFrameNavigation("https://shop.test/?utm_source=a"));
++  Follow(*load);
++  EXPECT_EQ(NetworkUrls(), std::vector<std::string>{"https://shop.test/"});
++  RedirectFromServer("https://shop.test/?utm_source=a");
++  Follow(*load);
++  EXPECT_FALSE(load->client.has_received_redirect());
++  EXPECT_EQ(FollowedByNetwork(), 1u);
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, GivesInToScriptThatInsistsOnTracker) {
++  RequestPolicy::Page page;
++  page.current_url = GURL("https://shop.test/p#section");
++  CreateFactory(page);
++  network::ResourceRequest request =
++      MainFrameNavigation("https://shop.test/p?utm_source=a");
++  request.request_initiator = OriginOf("https://shop.test/");
++  EXPECT_FALSE(IsRedirected(request));
++
++  // The user opening the same link from a bookmark is no loop.
++  request.request_initiator.reset();
++  EXPECT_TRUE(IsRedirected(request));
++}
++
++// A service worker does not know the current page, but the referrer tells.
++TEST_F(FilteringURLLoaderFactoryTest, GivesInToScriptInServiceWorkerPage) {
++  CreateFactory(
++      RequestPolicy::Page::WithoutFrame(OriginOf(kPage), net::IsolationInfo()));
++  network::ResourceRequest request =
++      MainFrameNavigation("https://news.test/a?utm_source=a");
++  request.request_initiator = OriginOf(kPage);
++  request.referrer = GURL("https://news.test/b");
++  EXPECT_TRUE(IsRedirected(request));
++  request.referrer = GURL("https://news.test/a");
++  EXPECT_FALSE(IsRedirected(request));
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, OnlyCleansMainFrameGetNavigations) {
++  CreateFactory(NewsPage());
++  const std::string dirty = "https://shop.test/?utm_source=a";
++  network::ResourceRequest post = MainFrameNavigation(dirty);
++  post.method = "POST";
++  EXPECT_FALSE(IsRedirected(post));
++  EXPECT_FALSE(IsRedirected(Navigation(dirty, RequestDestination::kIframe)));
++  EXPECT_FALSE(IsRedirected(Subresource(dirty, RequestDestination::kImage)));
++  EXPECT_FALSE(IsRedirected(Subresource(dirty, RequestDestination::kEmpty)));
++  EXPECT_EQ(NetworkUrls(), std::vector<std::string>(4, dirty));
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, DoesNotCleanLinksIfSwitchedOff) {
++  const network::ResourceRequest request =
++      MainFrameNavigation("https://shop.test/?utm_source=a");
++  CreateFactory(RequestPolicy::Page());
++  SetProtectionsEnabledForSite(browser_.prefs, request.url, false);
++  EXPECT_FALSE(IsRedirected(request));
++  SetProtectionsEnabledForSite(browser_.prefs, request.url, true);
++  EXPECT_TRUE(IsRedirected(request));
++  SetProtectionEnabled(browser_.prefs, Protection::kTrackingParameterStripping,
++                       false);
++  EXPECT_FALSE(IsRedirected(request));
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, BlocksAndCleansPrefetches) {
++  CreateFactory(NewsPage());
++  network::ResourceRequest request = MainFrameNavigation("https://ads.test/");
++  request.load_flags = net::LOAD_PREFETCH;
++  EXPECT_TRUE(IsBlocked(request));
++  request = MainFrameNavigation("https://shop.test/?utm_source=a");
++  request.load_flags = net::LOAD_PREFETCH;
++  EXPECT_TRUE(IsRedirected(request));
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, RejectsUnexpectedFollowRedirect) {
++  CreateFactory(NewsPage());
++  auto load =
++      Start(Subresource("https://cdn.test/a.js", RequestDestination::kScript));
++  Follow(*load);
++  EXPECT_EQ(load->client.completion_status().error_code,
++            net::ERR_INVALID_ARGUMENT);
++  EXPECT_EQ(FollowedByNetwork(), 0u);
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, RejectsFollowingToAnotherOrigin) {
++  CreateFactory(NewsPage());
++  auto load =
++      Start(Subresource("https://cdn.test/a.js", RequestDestination::kScript));
++  RedirectFromServer("https://cdn.test/b.js");
++  load->loader->FollowRedirect(network::HttpRequestHeadersUpdateParams(),
++                               GURL("https://other.test/b.js"));
++  RunUntilIdle();
++  EXPECT_EQ(load->client.completion_status().error_code,
++            net::ERR_INVALID_ARGUMENT);
++  EXPECT_EQ(FollowedByNetwork(), 0u);
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, CancellingReachesTheNetwork) {
++  CreateFactory(NewsPage());
++  auto load =
++      Start(Subresource("https://cdn.test/a.js", RequestDestination::kScript));
++  EXPECT_TRUE(network_.pending_requests()->back().client.is_connected());
++  load.reset();
++  RunUntilIdle();
++  EXPECT_FALSE(network_.pending_requests()->back().client.is_connected());
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, RequestOutlivesFactoryUsers) {
++  CreateFactory(RequestPolicy::Page());
++  auto load = Start(MainFrameNavigation("https://shop.test/?utm_source=a"));
++  factory_.reset();
++  RunUntilIdle();
++  Follow(*load);
++  EXPECT_EQ(NetworkUrls(), std::vector<std::string>{"https://shop.test/"});
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, SurvivesProfileDestruction) {
++  CreateFactory(NewsPage());
++  auto load =
++      Start(Subresource("https://cdn.test/a.js", RequestDestination::kScript));
++  browser_.profile_exists = false;
++  RedirectFromServer("https://ads.test/b.js");
++  Follow(*load);
++  EXPECT_FALSE(load->client.has_received_completion());
++  EXPECT_FALSE(IsBlocked(AdScript()));
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, NoticesNetworkServiceCrash) {
++  network::URLLoaderFactoryBuilder builder;
++  AppendProxy(builder, NewsPage());
++  mojo::PendingRemote<network::mojom::URLLoaderFactory> network_service;
++  auto network_receiver = network_service.InitWithNewPipeAndPassReceiver();
++  mojo::Remote<network::mojom::URLLoaderFactory> factory(
++      std::move(builder)
++          .Finish<mojo::PendingRemote<network::mojom::URLLoaderFactory>>(
++              std::move(network_service)));
++  RunUntilIdle();
++  EXPECT_TRUE(factory.is_connected());
++  network_receiver.reset();
++  RunUntilIdle();
++  EXPECT_FALSE(factory.is_connected());
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, BlocksWebSockets) {
++  const RequestPolicy policy(NewsPage(),
++                             std::make_unique<FakeDelegate>(browser_));
++  const auto type = url_pattern_index::proto::ELEMENT_TYPE_WEBSOCKET;
++  EXPECT_TRUE(policy.ShouldBlock(GURL("wss://tracker.test/live"), type));
++  EXPECT_FALSE(policy.ShouldBlock(GURL("wss://news.test/live"), type));
++  SetProtectionsEnabledForSite(browser_.prefs, GURL(kPage), false);
++  EXPECT_FALSE(policy.ShouldBlock(GURL("wss://tracker.test/live"), type));
++}
++
++TEST_F(FilteringURLLoaderFactoryTest, BlocksPreconnects) {
++  const RequestPolicy policy(NewsPage(),
++                             std::make_unique<FakeDelegate>(browser_));
++  EXPECT_TRUE(policy.ShouldBlockConnection(
++      url::SchemeHostPort(GURL("https://tracker.test"))));
++  EXPECT_FALSE(policy.ShouldBlockConnection(
++      url::SchemeHostPort(GURL("https://cdn.news.test"))));
++  SetProtectionsEnabledForSite(browser_.prefs, GURL(kPage), false);
++  EXPECT_FALSE(policy.ShouldBlockConnection(
++      url::SchemeHostPort(GURL("https://tracker.test"))));
++}
++
++TEST(RequestPolicyTest, MapsRequestsToElementTypes) {
++  namespace proto = url_pattern_index::proto;
++  const std::pair<RequestDestination, proto::ElementType> kExpected[] = {
++      {RequestDestination::kDocument, proto::ELEMENT_TYPE_UNSPECIFIED},
++      {RequestDestination::kIframe, proto::ELEMENT_TYPE_SUBDOCUMENT},
++      {RequestDestination::kFencedframe, proto::ELEMENT_TYPE_SUBDOCUMENT},
++      {RequestDestination::kScript, proto::ELEMENT_TYPE_SCRIPT},
++      {RequestDestination::kWorker, proto::ELEMENT_TYPE_SCRIPT},
++      {RequestDestination::kServiceWorker, proto::ELEMENT_TYPE_SCRIPT},
++      {RequestDestination::kStyle, proto::ELEMENT_TYPE_STYLESHEET},
++      {RequestDestination::kImage, proto::ELEMENT_TYPE_IMAGE},
++      {RequestDestination::kFont, proto::ELEMENT_TYPE_FONT},
++      {RequestDestination::kVideo, proto::ELEMENT_TYPE_MEDIA},
++      {RequestDestination::kObject, proto::ELEMENT_TYPE_OBJECT},
++      {RequestDestination::kReport, proto::ELEMENT_TYPE_OTHER},
++      {RequestDestination::kEmpty, proto::ELEMENT_TYPE_OTHER},
++  };
++  network::ResourceRequest request;
++  for (const auto& [destination, type] : kExpected) {
++    SCOPED_TRACE(static_cast<int>(destination));
++    request.destination = destination;
++    EXPECT_EQ(GetElementType(request), type);
++  }
++
++  // A beacon, a fetch() with keepalive, and a plain fetch().
++  request.destination = RequestDestination::kEmpty;
++  request.keepalive = true;
++  EXPECT_EQ(GetElementType(request), proto::ELEMENT_TYPE_PING);
++  request.is_fetch_like_api = true;
++  EXPECT_EQ(GetElementType(request), proto::ELEMENT_TYPE_XMLHTTPREQUEST);
++  request.keepalive = false;
++  EXPECT_EQ(GetElementType(request), proto::ELEMENT_TYPE_XMLHTTPREQUEST);
++}
++
++}  // namespace oxygen::privacy
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -6063,7 +6063,13 @@
+       ContentBrowserClient::URLLoaderFactoryType::kEarlyHints,
+       url_loader_factory::TerminalParams::ForNetworkContext(
+           process->GetStoragePartition()->GetNetworkContext(),
+-          std::move(url_loader_factory_params)));
++          std::move(url_loader_factory_params)),
++      // No frame: the page has not committed, so `isolation_info` is what
++      // identifies the site being loaded.
++      url_loader_factory::ContentClientParams(
++          process->GetBrowserContext(), /*frame=*/nullptr,
++          process->GetDeprecatedID(), tentative_origin, isolation_info,
++          ukm::kInvalidSourceIdObj));
+ 
+   did_create_early_hints_manager_params_ = true;
+   return NavigationEarlyHintsManagerParams(
+--- a/chrome/browser/predictors/network_hints_handler_impl.cc
++++ b/chrome/browser/predictors/network_hints_handler_impl.cc
+@@ -7,6 +7,7 @@
+ #include <optional>
+ 
+ #include "base/memory/ptr_util.h"
++#include "chrome/browser/oxygen/privacy/network/request_filter.h"
+ #include "chrome/browser/predictors/loading_predictor.h"
+ #include "chrome/browser/predictors/loading_predictor_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -102,7 +103,9 @@
+ 
+   std::vector<GURL> gurls;
+   for (const auto& url : urls) {
+-    gurls.emplace_back(url.GetURL());
++    if (!oxygen::privacy::ShouldBlockPreconnect(*render_frame_host, url)) {
++      gurls.emplace_back(url.GetURL());
++    }
+   }
+   base::UnguessableToken network_restrictions_id =
+       render_frame_host->GetNetworkRestrictionsID();
+@@ -131,6 +134,10 @@
+   if (!render_frame_host)
+     return;
+ 
++  if (oxygen::privacy::ShouldBlockPreconnect(*render_frame_host, url)) {
++    return;
++  }
++
+   base::UnguessableToken network_restrictions_id =
+       render_frame_host->GetNetworkRestrictionsID();
+   const content::StoragePartitionConfig& storage_partition_config =
+--- a/chrome/browser/predictors/BUILD.gn
++++ b/chrome/browser/predictors/BUILD.gn
+@@ -95,6 +95,7 @@
+     "//chrome/browser:browser_process",
+     "//chrome/browser/history",
+     "//chrome/browser/optimization_guide",
++    "//chrome/browser/oxygen/privacy/network",
+     "//chrome/browser/preloading",
+     "//chrome/browser/preloading:prefs",
+     "//chrome/browser/preloading/prefetch/no_state_prefetch",
+--- a/content/browser/websockets/websocket_connector_impl.cc
++++ b/content/browser/websockets/websocket_connector_impl.cc
+@@ -19,6 +19,8 @@
+ #include "content/public/common/content_client.h"
+ #include "content/public/common/content_switches.h"
+ #include "mojo/public/cpp/bindings/message.h"
++#include "mojo/public/cpp/bindings/remote.h"
++#include "net/base/net_errors.h"
+ #include "net/base/network_handle.h"
+ #include "net/http/http_request_headers.h"
+ #include "net/storage_access_api/status.h"
+@@ -125,6 +127,19 @@
+   }
+ 
+   RenderFrameHost* frame = RenderFrameHost::FromID(frame_id_);
++  if (GetContentClient()->browser()->ShouldBlockConnection(
++          process->GetBrowserContext(), frame, url, origin_,
++          isolation_info_)) {
++    // The page learns about the failure when the pipe closes. The message only
++    // goes to its console.
++    mojo::Remote<network::mojom::WebSocketHandshakeClient>(
++        std::move(handshake_client))
++        ->OnFailure("Error in connection establishment: " +
++                        net::ErrorToString(net::ERR_BLOCKED_BY_CLIENT),
++                    net::ERR_BLOCKED_BY_CLIENT, /*response_code=*/-1);
++    return;
++  }
++
+   net::handles::NetworkHandle target_network =
+       net::handles::kInvalidNetworkHandle;
+   if (frame) {
+--- a/content/browser/loader/navigation_early_hints_manager.cc
++++ b/content/browser/loader/navigation_early_hints_manager.cc
+@@ -9,10 +9,12 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "content/browser/connection_allowlist_utils.h"
+ #include "content/public/browser/browser_context.h"
++#include "content/public/browser/content_browser_client.h"
+ #include "content/public/browser/global_request_id.h"
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/url_loader_throttles.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/common/content_client.h"
+ #include "content/public/common/referrer.h"
+ #include "mojo/public/cpp/bindings/message.h"
+ #include "mojo/public/cpp/system/data_pipe_drainer.h"
+@@ -516,6 +518,11 @@
+   if (preconnect_entries_.contains(entry)) {
+     return;
+   }
++  if (GetContentClient()->browser()->ShouldBlockConnection(
++          &*browser_context_, /*frame=*/nullptr, link->href, origin_,
++          isolation_info_)) {
++    return;
++  }
+ 
+   network::mojom::NetworkContext* network_context = GetNetworkContext();
+   if (!network_context) {
+--- a/chrome/browser/chrome_content_browser_client.h
++++ b/chrome/browser/chrome_content_browser_client.h
+@@ -752,6 +752,11 @@
+       int64_t navigation_id,
+       scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner)
+       override;
++  bool ShouldBlockConnection(content::BrowserContext* browser_context,
++                             content::RenderFrameHost* frame,
++                             const GURL& url,
++                             const url::Origin& initiator,
++                             const net::IsolationInfo& isolation_info) override;
+   bool WillInterceptWebSocket(content::RenderFrameHost* frame) override;
+   content::ContentBrowserClient::WebSocketOptions GetWebSocketOptions(
+       content::RenderFrameHost* frame) override;
+--- a/content/public/browser/content_browser_client.h
++++ b/content/public/browser/content_browser_client.h
+@@ -2065,6 +2065,15 @@
+       scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
+       bool is_for_network_service);
+ 
++  // Returns true if web content must not open a connection to `url`: a
++  // WebSocket, or a preconnect requested by an Early Hints response. `frame` is
++  // null for shared and service workers and for Early Hints.
++  virtual bool ShouldBlockConnection(BrowserContext* browser_context,
++                                     RenderFrameHost* frame,
++                                     const GURL& url,
++                                     const url::Origin& initiator,
++                                     const net::IsolationInfo& isolation_info);
++
+   // Returns true when the embedder wants to intercept a websocket connection.
+   virtual bool WillInterceptWebSocket(RenderFrameHost* frame);
+ 
+--- a/content/public/browser/content_browser_client.cc
++++ b/content/public/browser/content_browser_client.cc
+@@ -1152,6 +1152,15 @@
+   DCHECK(browser_context);
+ }
+ 
++bool ContentBrowserClient::ShouldBlockConnection(
++    BrowserContext* browser_context,
++    RenderFrameHost* frame,
++    const GURL& url,
++    const url::Origin& initiator,
++    const net::IsolationInfo& isolation_info) {
++  return false;
++}
++
+ bool ContentBrowserClient::WillInterceptWebSocket(RenderFrameHost*) {
+   return false;
+ }
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/network/link_cleaning_throttle.h
+@@ -0,0 +1,31 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_LINK_CLEANING_THROTTLE_H_
++#define CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_LINK_CLEANING_THROTTLE_H_
++
++#include "chrome/browser/oxygen/privacy/network/request_policy.h"
++#include "third_party/blink/public/common/loader/url_loader_throttle.h"
++
++namespace oxygen::privacy {
++
++// Cleans the links that a service worker may answer by itself, which
++// FilteringURLLoaderFactory never sees. It can't replace the factory: a throttle
++// that changes the target of a redirect doesn't tell the address bar.
++class LinkCleaningThrottle : public blink::URLLoaderThrottle {
++ public:
++  explicit LinkCleaningThrottle(RequestPolicy policy);
++  ~LinkCleaningThrottle() override;
++
++  // blink::URLLoaderThrottle:
++  void WillStartRequest(network::ResourceRequest* request,
++                        bool* defer) override;
++
++ private:
++  const RequestPolicy policy_;
++};
++
++}  // namespace oxygen::privacy
++
++#endif  // CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_LINK_CLEANING_THROTTLE_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/network/link_cleaning_throttle.cc
+@@ -0,0 +1,27 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/privacy/network/link_cleaning_throttle.h"
++
++#include <optional>
++#include <utility>
++
++#include "services/network/public/cpp/resource_request.h"
++#include "url/gurl.h"
++
++namespace oxygen::privacy {
++
++LinkCleaningThrottle::LinkCleaningThrottle(RequestPolicy policy)
++    : policy_(std::move(policy)) {}
++
++LinkCleaningThrottle::~LinkCleaningThrottle() = default;
++
++void LinkCleaningThrottle::WillStartRequest(network::ResourceRequest* request,
++                                            bool* defer) {
++  if (std::optional<GURL> cleaned_url = policy_.GetCleanedUrl(*request)) {
++    request->url = *std::move(cleaned_url);
++  }
++}
++
++}  // namespace oxygen::privacy

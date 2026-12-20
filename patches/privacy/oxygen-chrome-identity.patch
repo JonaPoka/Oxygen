@@ -1,0 +1,239 @@
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -158,10 +158,9 @@
+   int major_version_number;
+   bool parse_result = base::StringToInt(major_version, &major_version_number);
+   DCHECK(parse_result);
+-  std::optional<std::string> brand;
+-#if !BUILDFLAG(CHROMIUM_BRANDING)
+-  brand = version_info::GetProductName();
+-#endif
++  // Oxygen tells sites that it is Google Chrome, like its user agent string
++  // does. An unknown brand would make it stand out among Chrome's users.
++  std::optional<std::string> brand = "Google Chrome";
+ 
+   std::string brand_version =
+       output_version_type == blink::UserAgentBrandVersionType::kFullVersion
+--- a/content/public/common/content_features.cc
++++ b/content/public/common/content_features.cc
+@@ -552,7 +552,9 @@
+ // about:flags.
+ BASE_FEATURE(kIdbSqliteBackingStore, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+-BASE_FEATURE(kIdbSqliteOnDiskRollout, base::FEATURE_DISABLED_BY_DEFAULT);
++// On in Oxygen, as in Chromium with its field trials, which ungoogled-chromium
++// leaves out.
++BASE_FEATURE(kIdbSqliteOnDiskRollout, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Controls whether we ignore duplicate navigations or not, in favor of
+ // preserving the already ongoing navigation.
+--- a/content/browser/indexed_db/instance/bucket_context.cc
++++ b/content/browser/indexed_db/instance/bucket_context.cc
+@@ -98,7 +98,7 @@
+                         kIdbSqliteOnDiskRolloutStage,
+                         &features::kIdbSqliteOnDiskRollout,
+                         "stage",
+-                        SqliteRolloutStage::kUseLevelDbForNewStores,
++                        SqliteRolloutStage::kUseSqliteForNewStores,
+                         &kIdbSqliteOnDiskRolloutStages);
+ 
+ // Time after the last connection to a database is closed and when we destroy
+--- a/content/browser/speech/speech_synthesis_impl.cc
++++ b/content/browser/speech/speech_synthesis_impl.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "content/browser/media/audio_stream_monitor.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
++#include "content/browser/speech/chrome_voices.h"
+ #include "content/browser/speech/tts_controller_impl.h"
+ #include "content/browser/speech/tts_utterance_impl.h"
+ #include "content/browser/web_contents/web_contents_impl.h"
+@@ -25,10 +26,12 @@
+  public:
+   EventThunk(mojo::PendingRemote<blink::mojom::SpeechSynthesisClient> client,
+              AudibleCB audible_cb,
+-             bool is_audible)
++             bool is_audible,
++             bool reports_boundaries)
+       : client_(std::move(client)),
+         audible_cb_(std::move(audible_cb)),
+-        is_audible_(is_audible) {}
++        is_audible_(is_audible),
++        reports_boundaries_(reports_boundaries) {}
+   ~EventThunk() override = default;
+ 
+   // UtteranceEventDelegate methods:
+@@ -65,10 +68,14 @@
+             blink::mojom::SpeechSynthesisErrorCode::kCancelled);
+         break;
+       case TTS_EVENT_WORD:
+-        client_->OnEncounteredWordBoundary(char_index, char_length);
++        if (reports_boundaries_) {
++          client_->OnEncounteredWordBoundary(char_index, char_length);
++        }
+         break;
+       case TTS_EVENT_SENTENCE:
+-        client_->OnEncounteredSentenceBoundary(char_index, 0);
++        if (reports_boundaries_) {
++          client_->OnEncounteredSentenceBoundary(char_index, 0);
++        }
+         break;
+       case TTS_EVENT_MARKER:
+         // The web platform API does not support this event.
+@@ -97,6 +104,7 @@
+   std::unique_ptr<AudioStreamMonitor::AudibleClientRegistration>
+       audible_client_;
+   bool is_audible_;
++  bool reports_boundaries_;
+ };
+ 
+ void SendVoiceListToObserver(
+@@ -149,6 +157,7 @@
+ 
+   std::vector<VoiceData> voices;
+   TtsController::GetInstance()->GetVoices(browser_context_, GURL(), &voices);
++  AppendChromeVoices(voices);
+   // While the platform voices are still loading the list is not known yet, so
+   // do not report an empty one: the page would see a voiceschanged event for
+   // it and could take that as the answer. OnVoicesChanged() sends the list to
+@@ -177,8 +186,12 @@
+   std::unique_ptr<TtsUtterance> tts_utterance =
+       std::make_unique<TtsUtteranceImpl>(browser_context_, web_contents_);
+   tts_utterance->SetText(utterance->text);
+-  tts_utterance->SetLang(utterance->lang);
+-  tts_utterance->SetVoiceName(utterance->voice);
++  // The controller finds the voice of Windows that fits the language best.
++  const std::optional<std::string> chrome_voice_language =
++      GetChromeVoiceLanguage(utterance->voice);
++  tts_utterance->SetLang(chrome_voice_language.value_or(utterance->lang));
++  tts_utterance->SetVoiceName(chrome_voice_language ? std::string()
++                                                    : utterance->voice);
+   tts_utterance->SetShouldClearQueue(false);
+   tts_utterance->SetContinuousParameters(utterance->rate, utterance->pitch,
+                                          utterance->volume);
+@@ -195,7 +208,9 @@
+           base::Unretained(static_cast<WebContentsImpl*>(web_contents_)
+                                ->audio_stream_monitor()),
+           frame_id_),
+-      is_audible));
++      is_audible,
++      // Chrome's voices don't report them.
++      /*reports_boundaries=*/!chrome_voice_language));
+ 
+   TtsController::GetInstance()->SpeakOrEnqueue(std::move(tts_utterance));
+ }
+@@ -215,6 +230,7 @@
+ void SpeechSynthesisImpl::OnVoicesChanged() {
+   std::vector<VoiceData> voices;
+   TtsController::GetInstance()->GetVoices(browser_context_, GURL(), &voices);
++  AppendChromeVoices(voices);
+   for (auto& observer : observer_set_)
+     SendVoiceListToObserver(observer.get(), voices);
+ }
+--- /dev/null
++++ b/content/browser/speech/chrome_voices.h
+@@ -0,0 +1,29 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CONTENT_BROWSER_SPEECH_CHROME_VOICES_H_
++#define CONTENT_BROWSER_SPEECH_CHROME_VOICES_H_
++
++#include <optional>
++#include <string>
++#include <string_view>
++#include <vector>
++
++namespace content {
++
++struct VoiceData;
++
++// Google Chrome has voices that Google's servers speak. Oxygen lists them for
++// compatibility, but speaks with the voices of Windows: no text leaves the PC.
++
++// Appends the voices to `voices`, like Chrome does.
++void AppendChromeVoices(std::vector<VoiceData>& voices);
++
++// The language that the voice called `name` speaks, or nullopt if it is not one of
++// Chrome's voices.
++std::optional<std::string> GetChromeVoiceLanguage(std::string_view name);
++
++}  // namespace content
++
++#endif  // CONTENT_BROWSER_SPEECH_CHROME_VOICES_H_
+--- /dev/null
++++ b/content/browser/speech/chrome_voices.cc
+@@ -0,0 +1,61 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "content/browser/speech/chrome_voices.h"
++
++#include "content/public/browser/tts_controller.h"
++
++namespace content {
++
++namespace {
++
++struct ChromeVoice {
++  std::string_view name;
++  std::string_view language;
++};
++
++// From chrome/browser/resources/network_speech_synthesis/manifest.json.
++constexpr ChromeVoice kChromeVoices[] = {
++    {"Google Deutsch", "de-DE"},
++    {"Google US English", "en-US"},
++    {"Google UK English Female", "en-GB"},
++    {"Google UK English Male", "en-GB"},
++    {"Google español", "es-ES"},
++    {"Google español de Estados Unidos", "es-US"},
++    {"Google français", "fr-FR"},
++    {"Google हिन्दी", "hi-IN"},
++    {"Google Bahasa Indonesia", "id-ID"},
++    {"Google italiano", "it-IT"},
++    {"Google 日本語", "ja-JP"},
++    {"Google 한국의", "ko-KR"},
++    {"Google Nederlands", "nl-NL"},
++    {"Google polski", "pl-PL"},
++    {"Google português do Brasil", "pt-BR"},
++    {"Google русский", "ru-RU"},
++    {"Google 普通话（中国大陆）", "zh-CN"},
++    {"Google 粤語（香港）", "zh-HK"},
++    {"Google 國語（臺灣）", "zh-TW"},
++};
++
++}  // namespace
++
++void AppendChromeVoices(std::vector<VoiceData>& voices) {
++  for (const ChromeVoice& chrome_voice : kChromeVoices) {
++    VoiceData& voice = voices.emplace_back();
++    voice.name = chrome_voice.name;
++    voice.lang = chrome_voice.language;
++    voice.remote = true;
++  }
++}
++
++std::optional<std::string> GetChromeVoiceLanguage(std::string_view name) {
++  for (const ChromeVoice& chrome_voice : kChromeVoices) {
++    if (chrome_voice.name == name) {
++      return std::string(chrome_voice.language);
++    }
++  }
++  return std::nullopt;
++}
++
++}  // namespace content
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -2134,6 +2134,8 @@
+     "speech/speech_recognition_session.h",
+     "speech/speech_recognizer.cc",
+     "speech/speech_recognizer.h",
++    "speech/chrome_voices.cc",
++    "speech/chrome_voices.h",
+     "speech/speech_synthesis_impl.cc",
+     "speech/speech_synthesis_impl.h",
+     "speech/tts_controller_impl.cc",

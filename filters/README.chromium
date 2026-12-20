@@ -1,0 +1,22 @@
+Name: EasyList and EasyPrivacy
+URL: https://easylist.to/
+Version: N/A
+Revision: N/A
+Update Mechanism: Manual
+License: CC-BY-SA-3.0
+License File: LICENSE
+Security Critical: no
+Shipped: yes
+
+Description:
+The filter lists behind Oxygen's ad blocking (easylist.txt) and tracker
+blocking (easyprivacy.txt), by The EasyList authors (https://easylist.to/).
+They are dual licensed under the GPL 3.0 or later and CC BY-SA 3.0 or later;
+Oxygen uses them under CC BY-SA. Each file starts with its version and date.
+
+The files are compiled into the browser by
+//chrome/browser/oxygen/privacy/filtering.
+
+Local Modifications:
+None. The files live in the Oxygen repository (filters/) and are copied here by
+its scripts/apply_filters.py.

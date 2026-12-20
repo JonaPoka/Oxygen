@@ -54,6 +54,7 @@ script requests administrator rights.
 | --- | --- |
 | `patches/` | Oxygen's changes to Chromium; `series` defines the order |
 | `branding/` | Product name, icons and logos |
+| `filters/` | Ad and tracker filter lists, copied into the source tree by `scripts/apply_filters.py` |
 | `flags/oxygen.gn` | Build flags added to the upstream configuration |
 | `pruning.oxygen.list`, `domain_substitution.oxygen.list` | Additions to the upstream pruning and domain substitution lists |
 | `scripts/` | Build, patch and packaging tools |
