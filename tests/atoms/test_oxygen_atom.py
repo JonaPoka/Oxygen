@@ -75,6 +75,19 @@ class PackTest(unittest.TestCase):
         (self.dir / "b.oxatom").write_text(json.dumps(package))
         self.assertEqual(self.run_tool("verify", "b.oxatom").returncode, 1)
 
+    def test_packs_the_background_part(self) -> None:
+        for name in ("bg.js", "settings.html", "settings.js"):
+            (self.dir / "atom" / name).write_text("//")
+        (self.dir / "atom" / "atom.json").write_text(json.dumps({
+            "format": 1, "id": "hello", "name": "Hello", "version": "1.0",
+            "background": "bg.js", "options": "settings.html",
+            "assets": ["settings.js"], "permissions": ["storage"]}))
+        self.run_tool("keygen", "key.txt")
+        result = self.run_tool("pack", "atom", "--key", "key.txt", "--out", "a.oxatom")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(set(json.loads((self.dir / "a.oxatom").read_text())["files"]),
+                         {"bg.js", "settings.html", "settings.js"})
+
     def test_refuses_files_outside_the_atom(self) -> None:
         (self.dir / "atom" / "atom.json").write_text(json.dumps({
             "format": 1, "id": "hello", "name": "Hello", "version": "1.0",

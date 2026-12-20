@@ -39,9 +39,10 @@ tracking-link removal are built in and on by default. Fingerprinting protection,
 is optional, off by default and still experimental: commercial fingerprinting
 services can recognize the browser despite it.
 
-[Atoms](docs/atoms.md) add features to the browser. Oxygen's first one rejects
-cookie banners for you. You can write and install your own; each one is signed,
-allowed by you and checked on every start.
+[Atoms](docs/atoms.md) add features to the browser itself. Oxygen comes with Atoms
+that reject cookie banners, save memory, sort downloads, automate the browser,
+download YouTube videos and change its colors. You can write and install your own;
+each one is signed, allowed by you and checked on every start.
 
 ## Download
 

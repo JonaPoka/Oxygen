@@ -138,7 +138,7 @@ def verify(key: bytes, message: bytes, signature: bytes) -> bool:
 DIGEST_PREFIX = b"OxygenAtom/1\n"
 SIGNATURE_PREFIX = b"OxygenAtomSignature/1\0"
 MAX_SIZE = 8 * 1024 * 1024
-FILE_PATH = re.compile(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*\.(js|css)")
+FILE_PATH = re.compile(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*\.(?:js|css|html|json|svg|png)")
 
 
 def digest(manifest: bytes, files: dict[str, bytes]) -> bytes:
@@ -154,16 +154,20 @@ def fingerprint(data: bytes) -> str:
 
 
 def manifest_files(manifest: dict) -> set[str]:
-    files = set()
-    for kind, extension in (("scripts", ".js"), ("styles", ".css")):
-        for entry in manifest.get(kind, []):
-            path = entry.get("file", "")
-            if not FILE_PATH.fullmatch(path) or not path.endswith(extension):
-                raise SystemExit(f"atom.json: not a {extension} file: {path!r}")
-            files.add(path)
-    if not files:
-        raise SystemExit("atom.json: an Atom needs a script or a style.")
-    return files
+    named = [(entry.get("file", ""), extension)
+             for kind, extension in (("scripts", ".js"), ("styles", ".css"))
+             for entry in manifest.get(kind, [])]
+    named += [(manifest[key], extension)
+              for key, extension in (("background", ".js"), ("options", ".html"))
+              if key in manifest]
+    named += [(path, "") for path in manifest.get("assets", [])]
+    for path, extension in named:
+        if not FILE_PATH.fullmatch(path) or not path.endswith(extension):
+            raise SystemExit(f"atom.json: not a {extension} file: {path!r}")
+    if not named and not manifest.get("theme"):
+        raise SystemExit(
+            "atom.json: an Atom needs a script, a style, a theme or a background part.")
+    return {path for path, _ in named}
 
 
 def read_key(path: Path) -> bytes:
