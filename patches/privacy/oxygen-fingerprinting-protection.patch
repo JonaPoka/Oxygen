@@ -2018,7 +2018,7 @@
    ClearIfComposited(kClearCallerOther);
    ScopedDrawingBufferBinder binder(GetDrawingBuffer(),
                                     read_framebuffer_binding);
-@@ -4360,8 +4369,14 @@
+@@ -4360,8 +4369,15 @@
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
          if (base::FeatureList::IsEnabled(blink::features::kSpoofWebGLInfo))
            return WebGLAny(script_state, String(blink::features::kSpoofWebGLRendererParam.Get()));
@@ -2028,14 +2028,15 @@
 +        const ExecutionContext* context = Host()->GetTopExecutionContext();
 +        if (context && GetDeviceTraits(context->CanvasNoiseToken())) {
 +          const std::string other_renderer = GetOtherGpuRenderer(
-+              renderer.Utf8(), context->CanvasNoiseToken()->Value() >> 48);
++              renderer.Utf8(),
++              GetDeviceVariant(context->CanvasNoiseToken()->Value()));
 +          return WebGLAny(script_state, String(other_renderer));
 +        }
 +        return WebGLAny(script_state, renderer);
        }
        SynthesizeGLError(
            GL_INVALID_ENUM, "getParameter",
-@@ -5518,7 +5533,92 @@
+@@ -5518,7 +5534,92 @@
      if (!binder.Succeeded()) {
        return;
      }
@@ -2128,7 +2129,7 @@
    }
  }
  
-@@ -5942,6 +6042,8 @@
+@@ -5942,6 +6043,8 @@
    // needed here.
    const char* func_name = GetTexImageFunctionName(params.function_id);
  
@@ -2137,7 +2138,7 @@
    // If `image` is accelerated, then convert to the unpack color space while
    // still on the GPU. Unaccelerated images will be converted on the CPU below
    // in TexImageSkImage.
-@@ -6057,6 +6159,8 @@
+@@ -6057,6 +6160,8 @@
    // TODO(https://crbug.com/1341235): The choice of color type should match the
    // format of the TexImage function. The choice of alpha type should opaque for
    // opaque images. The color space should match the unpack color space.
@@ -2146,7 +2147,7 @@
    auto snapshot = DrawAndSnapshotToImage(
        {kPremul_SkAlphaType,
         gfx::ColorSpace::CreateSRGB(),
-@@ -6292,6 +6396,7 @@
+@@ -6292,6 +6397,7 @@
  
    scoped_refptr<Image> image_for_render = image->CachedImage()->GetImage();
    bool have_svg_image = IsA<SVGImage>(image_for_render.get());
@@ -2154,7 +2155,7 @@
    if (have_svg_image || !image_for_render->HasDefaultOrientation()) {
      if (have_svg_image && canvas()) {
        UseCounter::Count(canvas()->GetDocument(), WebFeature::kSVGInWebGL);
-@@ -6569,6 +6674,7 @@
+@@ -6569,6 +6675,7 @@
      if (CanUseTexImageViaGPU(params) &&
          source_canvas_webgl_context->drawing_buffer_color_space_ ==
              unpack_color_space_) {
@@ -2162,7 +2163,7 @@
        TexImageViaGPU(params, nullptr, source_canvas_webgl_context);
        return;
      }
-@@ -6674,6 +6780,8 @@
+@@ -6674,6 +6781,8 @@
                        "can't texture a closed VideoFrame.");
      return;
    }
@@ -2664,7 +2665,7 @@
 +#endif  // CHROME_BROWSER_OXYGEN_PRIVACY_FINGERPRINTING_FINGERPRINTING_PROTECTION_H_
 --- /dev/null
 +++ b/chrome/browser/oxygen/privacy/fingerprinting/noise_token_source.cc
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,258 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2751,6 +2752,13 @@
 +    }
 +  }
 +  return looks;
++}
++
++// 31 bits, so that small numbers can be added.
++uint32_t GetRandomBits(base::span<const uint8_t> secret, std::string_view label) {
++  const auto hash =
++      crypto::hmac::SignSha256(secret, base::as_byte_span(label));
++  return base::U32FromLittleEndian(base::span(hash).first<4u>()) & 0x7fffffff;
 +}
 +
 +// The item at `position` when `items` are put in an order that only depends on
@@ -2871,36 +2879,33 @@
 +  const std::array<uint8_t, 32> device_secret =
 +      GetSecret(prefs, kIdentityDeviceSecret, session_device_secret_);
 +  const int position = GetDeviceOffset(prefs) + generation;
++  // All kinds of devices come before one returns, and then with other hardware.
 +  const int kind_count = static_cast<int>(device_kinds_.size());
++  const int round = position / kind_count;
 +  const size_t kind = PickInOrder(device_kinds_, device_secret,
 +                                  base::StrCat({site, "#kind"}), position);
 +  std::vector<size_t> memories(blink::kDeviceMemories.size());
 +  std::iota(memories.begin(), memories.end(), 0u);
 +  const size_t memory =
 +      PickInOrder(std::move(memories), device_secret,
-+                  base::StrCat({site, "#memory"}), position / kind_count);
-+  const size_t device = memory * blink::kDeviceKindCount + kind;
++                  base::StrCat({site, "#memory"}), round);
++  const uint64_t device = memory * blink::kDeviceKindCount + kind;
++  const uint64_t variant =
++      (GetRandomBits(device_secret, base::StrCat({site, "#variant"})) + round) &
++      0xffff;
 +  const size_t text_look = PickInOrder(
 +      text_looks_, device_secret, base::StrCat({site, "#text"}), position);
 +
-+  // A keyed hash, so that a site can't work out the seed of another one. The
-+  // first one that gives this device and look is found after 170 on average,
-+  // which takes a fraction of a millisecond.
-+  const std::array<uint8_t, 32> secret =
-+      GetSecret(prefs, kIdentitySecret, session_secret_);
-+  for (int attempt = 0;; ++attempt) {
-+    const std::string data =
-+        base::StrCat({site, "#", base::NumberToString(generation), "#",
-+                      base::NumberToString(attempt)});
-+    const auto hash =
-+        crypto::hmac::SignSha256(secret, base::as_byte_span(data));
-+    const uint64_t seed =
-+        base::U64FromLittleEndian(base::span(hash).first<sizeof(uint64_t)>());
-+    if (blink::GetDeviceIndex(seed) == device &&
-+        blink::GetCanvasTextLookIndex(seed) == text_look) {
-+      return seed;
-+    }
-+  }
++  // A keyed hash, so that a site can't work out the seed of another one.
++  uint32_t random = GetRandomBits(
++      GetSecret(prefs, kIdentitySecret, session_secret_),
++      base::StrCat({site, "#", base::NumberToString(generation)}));
++  random -= random % blink::kCanvasTextLookCount;
++  const uint64_t seed = variant << 48 | device << 32 | (random + text_look);
++  DCHECK_EQ(blink::GetDeviceIndex(seed), device);
++  DCHECK_EQ(blink::GetDeviceVariant(seed), variant);
++  DCHECK_EQ(blink::GetCanvasTextLookIndex(seed), text_look);
++  return seed;
 +}
 +
 +int NoiseTokenSource::GetDeviceOffset(const PrefService& prefs) const {
@@ -3015,15 +3020,17 @@
 +#endif  // CHROME_BROWSER_OXYGEN_PRIVACY_FINGERPRINTING_NOISE_TOKEN_SOURCE_H_
 --- /dev/null
 +++ b/chrome/browser/oxygen/privacy/fingerprinting/noise_token_source_unittest.cc
-@@ -0,0 +1,342 @@
+@@ -0,0 +1,374 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "chrome/browser/oxygen/privacy/fingerprinting/noise_token_source.h"
 +
++#include <map>
 +#include <memory>
 +#include <set>
++#include <tuple>
 +#include <utility>
 +
 +#include "base/memory/scoped_refptr.h"
@@ -3179,6 +3186,36 @@
 +  }
 +}
 +
++TEST_F(NoiseTokenSourceTest, DevicesOfAKindHaveOtherHardwareEachTime) {
++  prefs_->SetInteger(kFingerprintingLevel,
++                     static_cast<int>(FingerprintingLevel::kStrong));
++  constexpr unsigned kProcessors = 16;  // Shown as 8, 10, 12, 14 or 16.
++  constexpr int kModels = 4;            // Graphics cards to pick from.
++  using Hardware = std::tuple<size_t, unsigned, int>;
++  std::map<size_t, Hardware> last;
++  std::set<Hardware> seen;
++  std::set<std::pair<size_t, unsigned>> kinds_and_processors;
++  for (int i = 0; i < 36; ++i) {
++    const auto token = GetToken("https://example.com/");
++    const size_t device = GetDevice(token);
++    const Hardware hardware = {
++        device, blink::GetReportedProcessors(kProcessors, token),
++        blink::GetDeviceVariant(token->Value()) % kModels};
++    EXPECT_TRUE(seen.insert(hardware).second) << i;
++    const size_t kind = device % blink::kDeviceKindCount;
++    // Three kinds with five numbers of processors each.
++    EXPECT_EQ(kinds_and_processors.emplace(kind, std::get<1>(hardware)).second,
++              i < 15);
++    if (last.contains(kind)) {
++      EXPECT_NE(std::get<0>(last[kind]), device);
++      EXPECT_NE(std::get<1>(last[kind]), std::get<1>(hardware));
++      EXPECT_NE(std::get<2>(last[kind]), std::get<2>(hardware));
++    }
++    last[kind] = hardware;
++    source_.NewIdentityForSite(*prefs_, GURL("https://example.com/"));
++  }
++}
++
 +TEST_F(NoiseTokenSourceTest, NewIdentityForAllSitesContinuesTheOrder) {
 +  for (bool session_only : {false, true}) {
 +    if (session_only) {
@@ -3236,7 +3273,7 @@
 +    EXPECT_EQ(blink::GetReportedProcessors(128, token), 128u);
 +    source_.NewIdentityForSite(*prefs_, GURL("https://example.com/"));
 +  }
-+  EXPECT_EQ(seen, (std::set<unsigned>{8, 12, 16}));
++  EXPECT_EQ(seen, (std::set<unsigned>{8, 10, 12, 14, 16}));
 +  EXPECT_EQ(blink::GetReportedProcessors(16, std::nullopt), 16u);
 +}
 +
@@ -7938,7 +7975,7 @@
 +}  // namespace skia
 --- /dev/null
 +++ b/third_party/blink/public/common/fingerprinting_protection/canvas_text_params.h
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,51 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -7970,8 +8007,10 @@
 +inline constexpr size_t kCanvasTextLookCount =
 +    kCanvasTextContrasts.size() * kCanvasTextGammas.size();
 +
++// Bits 0 to 31 of the seed. Those above are for GetDeviceIndex() and
++// GetDeviceVariant().
 +constexpr size_t GetCanvasTextLookIndex(uint64_t seed) {
-+  return seed % kCanvasTextLookCount;
++  return static_cast<uint32_t>(seed) % kCanvasTextLookCount;
 +}
 +
 +constexpr skia::TextParams GetCanvasTextParamsAt(size_t index) {
@@ -8065,7 +8104,7 @@
            callback);
 --- /dev/null
 +++ b/third_party/blink/public/common/fingerprinting_protection/device_traits.h
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,109 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -8115,9 +8154,16 @@
 +          .has_touch_screen = (index & 2) != 0};
 +}
 +
-+// Uses other bits than GetCanvasTextParams(), so that the two are independent.
++// Bits 32 to 47 of the seed.
 +constexpr size_t GetDeviceIndex(uint64_t seed) {
-+  return (seed >> 32) % kDeviceCount;
++  return static_cast<uint16_t>(seed >> 32) % kDeviceCount;
++}
++
++// Bits 48 to 63 of the seed: a number that picks the processor count and the
++// graphics card, whose choices depend on the real ones. Consecutive numbers pick
++// different ones.
++constexpr uint16_t GetDeviceVariant(uint64_t seed) {
++  return static_cast<uint16_t>(seed >> 48);
 +}
 +
 +// The device that a page with `token` sees, or nullopt for the real one.
@@ -8129,7 +8175,8 @@
 +  return GetDeviceTraitsAt(GetDeviceIndex(token->Value()));
 +}
 +
-+// For navigator.hardwareConcurrency: a common number between half of `processors`,
++// For navigator.hardwareConcurrency: the number of threads of an existing
++// processor for Windows PCs. It is between half of `processors`,
 +// so that pages don't get slow, and all of them, so that they don't overload the
 +// device.
 +constexpr unsigned GetReportedProcessors(
@@ -8140,15 +8187,16 @@
 +               ? CoarseHardwareConcurrency(processors)
 +               : processors;
 +  }
-+  constexpr std::array<unsigned, 9> kCommon = {2, 4, 6, 8, 12, 16, 20, 24, 32};
-+  std::array<unsigned, kCommon.size()> fitting = {};
++  constexpr std::array<unsigned, 14> kExisting = {2,  4,  6,  8,  10, 12, 14,
++                                                  16, 18, 20, 22, 24, 28, 32};
++  std::array<unsigned, kExisting.size()> fitting = {};
 +  size_t count = 0;
-+  for (unsigned common : kCommon) {
-+    if (common <= processors && common * 2 >= processors) {
-+      fitting[count++] = common;
++  for (unsigned existing : kExisting) {
++    if (existing <= processors && existing * 2 >= processors) {
++      fitting[count++] = existing;
 +    }
 +  }
-+  return count ? fitting[(token->Value() >> 56) % count] : processors;
++  return count ? fitting[GetDeviceVariant(token->Value()) % count] : processors;
 +}
 +
 +// The same value for navigator.deviceMemory and the Device-Memory client hints.
@@ -8772,7 +8820,7 @@
  #endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_FONTS_WIN_FONT_FALLBACK_WIN_H_
 --- /dev/null
 +++ b/third_party/blink/renderer/platform/fingerprinting_protection/gpu_models.cc
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,82 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -8811,7 +8859,7 @@
 +
 +}  // namespace
 +
-+std::string GetOtherGpuRenderer(std::string_view renderer, uint64_t seed) {
++std::string GetOtherGpuRenderer(std::string_view renderer, unsigned variant) {
 +  const auto real = std::ranges::find_if(kModels, [&](const GpuModel& model) {
 +    // The vendor comes before the name.
 +    return renderer.find(base::StrCat({", ", Describe(model)})) !=
@@ -8839,12 +8887,14 @@
 +  const size_t first = real_index - std::min(real_index, kMaxDistance);
 +  const size_t last = std::min(real_index + kMaxDistance, models.size() - 1);
 +  // Every group has at least two models.
-+  size_t index = first + seed % (last - first);
++  const size_t model_count = last - first;
++  size_t index = first + variant % model_count;
 +  if (index >= real_index) {
 +    ++index;
 +  }
-+  const std::vector<const GpuModel*>& variants = models[index];
-+  const GpuModel& other = *variants[(seed / 64) % variants.size()];
++  const std::vector<const GpuModel*>& device_ids = models[index];
++  const GpuModel& other =
++      *device_ids[variant / model_count % device_ids.size()];
 +
 +  const std::string real_text = Describe(*real);
 +  const size_t position = renderer.find(real_text);
@@ -8855,7 +8905,7 @@
 +}  // namespace blink
 --- /dev/null
 +++ b/third_party/blink/renderer/platform/fingerprinting_protection/gpu_models.h
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,28 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -8872,13 +8922,14 @@
 +
 +// Returns the WebGL renderer string of another graphics card for `renderer`,
 +// which is like "ANGLE (AMD, AMD Radeon RX 9060 XT (0x00007590) Direct3D11 ...)".
-+// The same `seed` always gives the same card.
++// The same `variant` always gives the same card, and consecutive ones give
++// different models if there are several.
 +//
 +// The card is of the same generation and kind, so that it draws alike, has the
 +// same limits and fits what WebGPU says. It is also of similar strength, because
 +// pages choose the level of detail by the name. Cards that are not in the list,
 +// like most processor graphics, stay as they are.
-+std::string GetOtherGpuRenderer(std::string_view renderer, uint64_t seed);
++std::string GetOtherGpuRenderer(std::string_view renderer, unsigned variant);
 +
 +}  // namespace blink
 +
@@ -9132,7 +9183,7 @@
 +{20, "NVIDIA GeForce RTX 2080 Ti", 0x1E07},
 --- /dev/null
 +++ b/third_party/blink/renderer/platform/fingerprinting_protection/gpu_models_unittest.cc
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,90 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -9155,8 +9206,8 @@
 +
 +std::set<std::string> GetAll(std::string_view renderer) {
 +  std::set<std::string> result;
-+  for (uint64_t seed = 0; seed < 10000; ++seed) {
-+    result.insert(GetOtherGpuRenderer(renderer, seed));
++  for (unsigned variant = 0; variant < 1000; ++variant) {
++    result.insert(GetOtherGpuRenderer(renderer, variant));
 +  }
 +  return result;
 +}
@@ -9174,6 +9225,17 @@
 +          "ps_5_0, D3D11)",
 +          "ANGLE (AMD, AMD Radeon RX 9070 GRE (0x00007550) Direct3D11 vs_5_0 "
 +          "ps_5_0, D3D11)"));
++}
++
++TEST(GpuModelsTest, ConsecutiveVariantsAreDifferentModels) {
++  const std::string renderer =
++      "X (NVIDIA, NVIDIA GeForce RTX 4070 (0x00002786) Y)";
++  std::set<std::string> models;
++  for (unsigned variant = 100; variant < 104; ++variant) {
++    const std::string other = GetOtherGpuRenderer(renderer, variant);
++    models.insert(other.substr(0, other.find(" (0x")));
++  }
++  EXPECT_THAT(models, SizeIs(4));
 +}
 +
 +TEST(GpuModelsTest, LaptopsStayLaptops) {
