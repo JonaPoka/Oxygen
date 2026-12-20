@@ -1,0 +1,15 @@
+<!doctype html>
+<!-- Its script puts the page's own click ID back if it is missing. A browser that
+     removes it every time would reload the page forever. -->
+<meta charset="utf-8">
+<title>Insistent shop</title>
+<script src="/report.js"></script>
+<script>
+  const visits = Number(sessionStorage.visits ?? 0) + 1;
+  sessionStorage.visits = visits;
+  if (!location.search.includes("gclid=") && visits < 10) {
+    location.search = "?gclid=script";
+  } else {
+    report({visits, url: location.href});
+  }
+</script>

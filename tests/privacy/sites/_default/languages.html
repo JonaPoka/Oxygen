@@ -1,0 +1,96 @@
+<!doctype html>
+<!-- Looks for the optional fonts and voices of languages: by name, and by which font
+     the browser picks itself for characters and generic families. -->
+<meta charset="utf-8">
+<title>Language probe</title>
+<body>
+<script src="/report.js"></script>
+<script src="/probe.js"></script>
+<script src="/languages.js"></script>
+<script>
+  const GENERIC_FAMILIES = ["serif", "sans-serif", "monospace"];
+  const PAGE_LANGUAGES = ["ja", "ko", "zh-CN", "zh-TW", "ur", "he", "am"];
+
+  // The size of some text, which tells fonts apart.
+  function measure(family, language) {
+    const span = document.createElement("span");
+    span.lang = language;
+    span.textContent = "Agfj 0123";
+    span.style.cssText = "font-size: 64px; position: absolute; line-height: normal";
+    span.style.fontFamily = family;
+    document.body.append(span);
+    const {width, height} = span.getBoundingClientRect();
+    span.remove();
+    return `${width}x${height}`;
+  }
+
+  function drawWithSvg(family, text) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="60">
+        <text x="5" y="42" font-size="32" font-family="${family}">${text}</text></svg>`;
+    return new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onerror = () => reject(new Error("the SVG image failed"));
+      image.onload = () => {
+        const canvas = new OffscreenCanvas(300, 60);
+        canvas.getContext("2d").drawImage(image, 0, 0);
+        resolve(hashPixels(canvas));
+      };
+      image.src = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+    });
+  }
+
+  function askWorker(fonts) {
+    return new Promise((resolve, reject) => {
+      const worker = new Worker("/languages.js");
+      worker.onerror = event => reject(new Error(event.message));
+      worker.onmessage = event => resolve(event.data);
+      worker.postMessage(fonts);
+    });
+  }
+
+  async function listVoices() {
+    // The voices of Windows can arrive after those that come with Chrome.
+    await new Promise(resolve => {
+      const check = () => {
+        if (speechSynthesis.getVoices().some(voice => voice.localService)) {
+          resolve();
+        }
+      };
+      speechSynthesis.onvoiceschanged = check;
+      setTimeout(resolve, 5000);
+      check();
+    });
+    return speechSynthesis.getVoices().map(
+        ({name, lang, localService, default: isDefault}) =>
+            ({name, lang, isLocal: localService, isDefault}));
+  }
+
+  async function run() {
+    const fonts = await (await fetch("/language_fonts.json")).json();
+    const names = [...fonts.always, ...fonts.optional];
+    const withGlyphs = await findFontsWithGlyphs(names);
+    const sizes = {};
+    const generic = {};
+    for (const language of PAGE_LANGUAGES) {
+      sizes[language] = Object.fromEntries(
+          names.map(name => [name, measure(`"${name}"`, language)]));
+      generic[language] = Object.fromEntries(
+          GENERIC_FAMILIES.map(family => [family, measure(family, language)]));
+    }
+    return {
+      languages: navigator.languages,
+      visible: await probeFonts(fonts.optional),
+      drawn: {
+        page: await drawSamples(withGlyphs, drawWithCanvas),
+        worker: await askWorker(withGlyphs),
+        svg: await drawSamples(withGlyphs, drawWithSvg),
+      },
+      sizes,
+      generic,
+      voices: await listVoices(),
+    };
+  }
+
+  run().catch(error => ({error: String(error.stack ?? error)})).then(report);
+</script>
+</body>

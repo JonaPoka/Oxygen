@@ -1,0 +1,17 @@
+<!doctype html>
+<!-- Leaves for a shop the way people do: by following a link or sending a form.
+     The query string (?link or ?form) says which. -->
+<meta charset="utf-8">
+<title>Links</title>
+<a id="link" href="https://shop.example/landing/link?b=2&amp;fbclid=x&amp;a=1">Shop</a>
+<form id="form" method="post"
+      action="https://shop.example/landing/form?b=2&amp;fbclid=x&amp;a=1">
+  <input type="hidden" name="gclid" value="y">
+</form>
+<script>
+  if (location.search === "?form") {
+    document.getElementById("form").submit();
+  } else {
+    document.getElementById("link").click();
+  }
+</script>

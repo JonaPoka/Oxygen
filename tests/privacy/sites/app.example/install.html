@@ -1,0 +1,10 @@
+<!doctype html>
+<!-- Installs a service worker that answers page visits without the network, as
+     installable web apps do, and then follows a link into the app. -->
+<meta charset="utf-8">
+<title>Offline app</title>
+<script>
+  navigator.serviceWorker.register("/offline_worker.js")
+      .then(() => navigator.serviceWorker.ready)
+      .then(() => { location.href = "/app?b=2&fbclid=x&a=1"; });
+</script>

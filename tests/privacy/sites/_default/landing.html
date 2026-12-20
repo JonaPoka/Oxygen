@@ -1,0 +1,8 @@
+<!doctype html>
+<!-- Where the link-cleaning tests end up. Reports the URL the page itself sees. -->
+<meta charset="utf-8">
+<title>Landing page</title>
+<!-- A click ID on a subresource is none of the link cleaner's business. -->
+<img src="/photo.gif?b=2&amp;gclid=keep&amp;a=1" alt="">
+<script src="/report.js"></script>
+<script>report({url: location.href});</script>

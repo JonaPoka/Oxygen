@@ -1,0 +1,59 @@
+<!doctype html>
+<!-- Runs the fingerprinting probe here, in each kind of worker, and in a third-party
+     frame that is the same on every site. The frame does the same, but reports to
+     this page instead of to the test runner. -->
+<meta charset="utf-8">
+<title>Fingerprinting probe</title>
+<body>
+<script src="/report.js"></script>
+<script src="/probe.js"></script>
+<script>
+  const THIRD_PARTY = "https://embed.example/probe.html";
+
+  const describe = error => ({error: String(error.stack ?? error.message ?? error)});
+
+  // Has the probe run by whatever receives messages through `target`.
+  function ask(target, fonts) {
+    const {port1, port2} = new MessageChannel();
+    target.postMessage(fonts, [port2]);
+    return new Promise(resolve => {
+      port1.onmessage = event => resolve(event.data);
+    });
+  }
+
+  async function serviceWorker() {
+    await navigator.serviceWorker.register("/probe_worker.js");
+    return (await navigator.serviceWorker.ready).active;
+  }
+
+  async function probeFrame() {
+    const result = new Promise(resolve => {
+      addEventListener("message", event => resolve(event.data), {once: true});
+    });
+    document.body.append(
+        Object.assign(document.createElement("iframe"), {src: THIRD_PARTY}));
+    return Object.fromEntries(Object.entries(await result).map(
+        ([context, values]) => [`frame ${context}`, values]));
+  }
+
+  async function run() {
+    const fonts = await (await fetch("/fonts.json")).json();
+    const contexts = {
+      page: () => probe(fonts),
+      worker: () => ask(new Worker("/probe_worker.js"), fonts),
+      "shared worker": () =>
+          ask(new SharedWorker("/probe_worker.js").port, fonts),
+      "service worker": async () => ask(await serviceWorker(), fonts),
+    };
+    const results = {};
+    for (const [context, run] of Object.entries(contexts)) {
+      results[context] = await run().catch(describe);
+    }
+    return window === top ? {...results, ...await probeFrame()} : results;
+  }
+
+  run().catch(error => ({page: describe(error)}))
+      .then(results => window === top
+          ? report(results) : parent.postMessage(results, "*"));
+</script>
+</body>

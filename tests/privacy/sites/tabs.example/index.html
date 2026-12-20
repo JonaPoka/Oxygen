@@ -1,0 +1,20 @@
+<!doctype html>
+<!-- Opens the URLs of a test run in windows of their own. Not in tabs: browsers
+     don't lay out other sites' frames in background tabs. When the test runner is
+     done, it closes them all and then itself, so that the browser quits normally
+     and saves what the pages stored. -->
+<meta charset="utf-8">
+<title>Tabs</title>
+<script>
+  async function run() {
+    const urls = await (await fetch("/tabs.json")).json();
+    const windows = urls.map(url => window.open(url, "_blank", "popup"));
+    await fetch("/close-when-done");
+    for (const opened of windows) {
+      opened?.close();
+    }
+    window.close();
+  }
+
+  run();
+</script>

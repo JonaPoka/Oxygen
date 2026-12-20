@@ -5,6 +5,7 @@
   <meta charset="utf-8">
   <title>News Example</title>
   <script src="/app.js"></script>
+  <script src="/report.js"></script>
   <!-- Ads (EasyList) -->
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"></script>
   <script async src="https://securepubads.g.doubleclick.net/tag/js/gpt.js"></script>
@@ -16,8 +17,10 @@
 <body>
   <h1>News Example</h1>
   <img src="/logo.png" alt="">
-  <img src="https://ad.doubleclick.net/ddm/ad/oxygentest;sz=300x250" alt="">
+  <iframe src="https://ad.doubleclick.net/ddm/adi/oxygentest;sz=300x250"></iframe>
   <img src="https://www.facebook.com/tr?id=1234&amp;ev=PageView&amp;noscript=1" alt="">
-  <p id="status">loaded</p>
+  <script>
+    window.addEventListener("load", () => report(document.documentElement.dataset));
+  </script>
 </body>
 </html>

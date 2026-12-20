@@ -1,0 +1,8 @@
+<!doctype html>
+<!-- A harmless third-party frame that itself loads a tracker. -->
+<meta charset="utf-8">
+<title>Embedded frame</title>
+<img src="https://embedded-frame.hotjar.com/oxygen-test" alt="">
+<script>
+  addEventListener("load", () => parent.postMessage("done", "*"));
+</script>
