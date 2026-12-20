@@ -169,7 +169,9 @@
     "content/public/browser/content_browser_client.h",
     "content/public/browser/content_browser_client.cc",
     "chrome/browser/oxygen/privacy/network/link_cleaning_throttle.h",
-    "chrome/browser/oxygen/privacy/network/link_cleaning_throttle.cc"
+    "chrome/browser/oxygen/privacy/network/link_cleaning_throttle.cc",
+    "chrome/browser/oxygen/privacy/network/blocked_requests.h",
+    "chrome/browser/oxygen/privacy/network/blocked_requests.cc"
   ],
   "privacy/oxygen-fingerprinting-protection.patch": [
     "chrome/browser/BUILD.gn",

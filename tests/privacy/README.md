@@ -1,14 +1,15 @@
 # Privacy tests
 
-Two suites check Oxygen's protections (ad and tracker blocking,
+Three suites check Oxygen's protections (ad and tracker blocking,
 tracking-link cleaning, fingerprinting protection, and the per-site switch):
 
 | Suite | Where it runs | Costs |
 | --- | --- | --- |
 | [Local suite](#local-suite): `run_privacy_tests.py` | Offline, headless, about 20 seconds | Nothing |
+| [Oxygen menu](#the-oxygen-menu): `test_oxygen_menu.py` | Offline, in a visible window, a few seconds | Nothing |
 | [New identity button](#the-new-identity-button): `test_new_identity_button.py` | Offline, headless, a few seconds | Nothing |
 
-Both use only the Python standard library. Run them from the repository root with
+All use only the Python standard library. Run them from the repository root with
 the project's virtual environment.
 
 ## Local suite
@@ -155,3 +156,13 @@ writing its identifier back, also while it is being closed:
 ```
 
 It presses the button through DevTools and only uses a page of its own.
+
+### The Oxygen menu
+
+```powershell
+.\.venv\Scripts\python.exe tests\privacy\test_oxygen_menu.py
+```
+
+Presses the button in the toolbar several times, through UI Automation, so it needs
+neither the mouse nor the focus. The menu has to open and close every time, list what
+was blocked on the page, and show the new site after the tab went to another one.

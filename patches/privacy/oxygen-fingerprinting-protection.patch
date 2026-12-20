@@ -5768,22 +5768,38 @@
  bool IsProtectionEnabled(const PrefService& prefs, Protection protection) {
 --- a/chrome/browser/ui/webui/oxygen_menu/BUILD.gn
 +++ b/chrome/browser/ui/webui/oxygen_menu/BUILD.gn
-@@ -25,6 +25,7 @@
+@@ -25,6 +25,8 @@
    deps = [
      "//base",
      "//chrome/browser/oxygen/privacy",
 +    "//chrome/browser/oxygen/privacy/fingerprinting",
++    "//chrome/browser/oxygen/privacy/network",
      "//chrome/browser/profiles:profile",
      "//chrome/browser/resources/oxygen_menu:resources",
      "//chrome/browser/themes",
 --- a/chrome/browser/ui/webui/oxygen_menu/oxygen_menu.mojom
 +++ b/chrome/browser/ui/webui/oxygen_menu/oxygen_menu.mojom
-@@ -10,6 +10,22 @@
-   int32 id;
-   string label;
-   bool enabled;
-+  // Whether the Standard/Strong choice belongs to this protection.
-+  bool has_levels;
+@@ -5,11 +5,32 @@
+ module oxygen_menu.mojom;
+ 
+ // One protection switch in the Oxygen menu.
+-struct Protection {
+-  // Position in oxygen::privacy::kAllProtections.
+-  int32 id;
+-  string label;
+-  bool enabled;
++// In the order of oxygen::privacy::kAllProtections.
++enum Protection {
++  kAds,
++  kTrackers,
++  kFingerprinting,
++  kLinks,
++};
++
++// A site whose ads or trackers were blocked on the page.
++struct BlockedSite {
++  string site;
++  int32 count;
 +};
 +
 +struct FingerprintingSettings {
@@ -5801,33 +5817,48 @@
  };
  
  struct MenuState {
-@@ -18,6 +34,10 @@
+@@ -17,7 +38,14 @@
+   string site;
    bool site_enabled;
    bool dark;
-   array<Protection> protections;
+-  array<Protection> protections;
++  // Whether each Protection is on.
++  map<Protection, bool> protections;
 +  FingerprintingSettings fingerprinting;
 +  // Whether "New identity" can be used: fingerprinting protection is on and
 +  // there is a site to reset.
 +  bool can_reset_identity;
++  // What was blocked on the page in the active tab, most blocked first.
++  array<BlockedSite> blocked_sites;
  };
  
  // Used by the WebUI page to bootstrap bidirectional communication.
-@@ -31,6 +51,9 @@
+@@ -28,10 +56,14 @@
+ 
+ // Browser-side handler for requests from the menu.
+ interface PageHandler {
++  // The state for the page that is in the active tab now.
    GetState() => (MenuState state);
    SetSiteProtectionsEnabled(bool enabled);
-   SetProtectionEnabled(int32 id, bool enabled);
+-  SetProtectionEnabled(int32 id, bool enabled);
+-  // Shows the bubble once the page has rendered its first state.
++  SetProtectionEnabled(Protection protection, bool enabled);
 +  SetFingerprintingSettings(FingerprintingSettings settings);
 +  // Makes the active site, or every site, see a new user.
 +  NewIdentity() => (bool success);
-   // Shows the bubble once the page has rendered its first state.
++  // Shows the bubble once the page has rendered the current state.
    ShowUI();
  };
+ 
 --- a/chrome/browser/ui/webui/oxygen_menu/oxygen_menu_page_handler.h
 +++ b/chrome/browser/ui/webui/oxygen_menu/oxygen_menu_page_handler.h
-@@ -38,10 +38,18 @@
+@@ -37,17 +37,27 @@
+   // oxygen_menu::mojom::PageHandler:
    void GetState(GetStateCallback callback) override;
    void SetSiteProtectionsEnabled(bool enabled) override;
-   void SetProtectionEnabled(int32_t id, bool enabled) override;
+-  void SetProtectionEnabled(int32_t id, bool enabled) override;
++  void SetProtectionEnabled(oxygen_menu::mojom::Protection protection,
++                            bool enabled) override;
 +  void SetFingerprintingSettings(
 +      oxygen_menu::mojom::FingerprintingSettingsPtr settings) override;
 +  void NewIdentity(NewIdentityCallback callback) override;
@@ -5843,31 +5874,104 @@
    void OnPrefsChanged();
  
    const raw_ptr<content::WebUI> web_ui_;
+   const raw_ptr<TopChromeWebUIController> controller_;
+   const raw_ptr<PrefService> prefs_;
+-  const GURL site_url_;
++  // The site in the active tab when the page last asked for the state.
++  GURL site_url_;
+   PrefChangeRegistrar pref_change_registrar_;
+   mojo::Receiver<oxygen_menu::mojom::PageHandler> receiver_;
+   mojo::Remote<oxygen_menu::mojom::Page> page_;
 --- a/chrome/browser/ui/webui/oxygen_menu/oxygen_menu_page_handler.cc
 +++ b/chrome/browser/ui/webui/oxygen_menu/oxygen_menu_page_handler.cc
-@@ -4,10 +4,13 @@
+@@ -4,10 +4,16 @@
  
  #include "chrome/browser/ui/webui/oxygen_menu/oxygen_menu_page_handler.h"
  
+-#include <string>
++#include <algorithm>
++#include <functional>
 +#include <optional>
- #include <string>
  #include <utility>
++#include <vector>
  
  #include "base/functional/bind.h"
 +#include "base/functional/callback_helpers.h"
 +#include "chrome/browser/oxygen/privacy/fingerprinting/new_identity.h"
++#include "chrome/browser/oxygen/privacy/network/blocked_requests.h"
  #include "chrome/browser/oxygen/privacy/oxygen_privacy_prefs.h"
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/themes/theme_service.h"
-@@ -19,6 +22,7 @@
+@@ -17,31 +23,45 @@
+ #include "chrome/browser/ui/webui/webui_embedding_context.h"
+ #include "components/prefs/pref_service.h"
  #include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/page.h"
  #include "content/public/browser/web_contents.h"
  #include "content/public/browser/web_ui.h"
 +#include "mojo/public/cpp/bindings/callback_helpers.h"
  
  namespace {
  
-@@ -64,7 +68,16 @@
+ using oxygen::privacy::Protection;
+ 
+-std::string GetProtectionLabel(Protection protection) {
+-  switch (protection) {
+-    case Protection::kAdBlocking:
+-      return "Block ads";
+-    case Protection::kTrackerBlocking:
+-      return "Block trackers";
+-    case Protection::kFingerprintingProtection:
+-      return "Fingerprinting protection";
+-    case Protection::kTrackingParameterStripping:
+-      return "Clean tracking links";
+-  }
+-}
+-
+-GURL GetActiveTabUrl(content::WebUI* web_ui) {
++static_assert(static_cast<size_t>(oxygen_menu::mojom::Protection::kMaxValue) +
++                  1 ==
++              oxygen::privacy::kAllProtections.size());
++
++content::WebContents* GetActiveTab(content::WebUI* web_ui) {
+   BrowserWindowInterface* browser =
+       webui::GetBrowserWindowInterface(web_ui->GetWebContents());
+   tabs::TabInterface* tab = browser ? browser->GetActiveTabInterface() : nullptr;
+-  return tab ? tab->GetContents()->GetLastCommittedURL() : GURL();
++  return tab ? tab->GetContents() : nullptr;
++}
++
++GURL GetActiveTabUrl(content::WebUI* web_ui) {
++  content::WebContents* tab = GetActiveTab(web_ui);
++  return tab ? tab->GetLastCommittedURL() : GURL();
++}
++
++std::vector<oxygen_menu::mojom::BlockedSitePtr> GetBlockedSites(
++    content::WebContents* tab) {
++  std::vector<oxygen_menu::mojom::BlockedSitePtr> sites;
++  if (const auto* blocked =
++          tab ? oxygen::privacy::BlockedRequests::GetForPage(
++                    tab->GetPrimaryPage())
++              : nullptr) {
++    for (const auto& [site, count] : blocked->sites()) {
++      sites.push_back(oxygen_menu::mojom::BlockedSite::New(site, count));
++    }
++  }
++  std::ranges::stable_sort(sites, std::ranges::greater(),
++                           &oxygen_menu::mojom::BlockedSite::count);
++  return sites;
+ }
+ 
+ }  // namespace
+@@ -54,7 +74,6 @@
+     : web_ui_(web_ui),
+       controller_(controller),
+       prefs_(Profile::FromWebUI(web_ui)->GetPrefs()),
+-      site_url_(GetActiveTabUrl(web_ui)),
+       receiver_(this, std::move(receiver)),
+       page_(std::move(page)) {
+   pref_change_registrar_.Init(prefs_);
+@@ -64,12 +83,22 @@
      pref_change_registrar_.Add(oxygen::privacy::GetPrefName(protection),
                                 on_change);
    }
@@ -5885,10 +5989,27 @@
  }
  
  OxygenMenuPageHandler::~OxygenMenuPageHandler() = default;
-@@ -85,6 +98,54 @@
-   }
-   oxygen::privacy::SetProtectionEnabled(
-       *prefs_, oxygen::privacy::kAllProtections[id], enabled);
+ 
+ void OxygenMenuPageHandler::GetState(GetStateCallback callback) {
++  site_url_ = GetActiveTabUrl(web_ui_);
+   std::move(callback).Run(BuildState());
+ }
+ 
+@@ -77,14 +106,61 @@
+   oxygen::privacy::SetProtectionsEnabledForSite(*prefs_, site_url_, enabled);
+ }
+ 
+-void OxygenMenuPageHandler::SetProtectionEnabled(int32_t id, bool enabled) {
+-  if (id < 0 ||
+-      static_cast<size_t>(id) >= oxygen::privacy::kAllProtections.size()) {
+-    receiver_.ReportBadMessage("Unknown protection");
++void OxygenMenuPageHandler::SetProtectionEnabled(
++    oxygen_menu::mojom::Protection protection,
++    bool enabled) {
++  oxygen::privacy::SetProtectionEnabled(
++      *prefs_,
++      oxygen::privacy::kAllProtections[static_cast<size_t>(protection)],
++      enabled);
 +}
 +
 +void OxygenMenuPageHandler::SetFingerprintingSettings(
@@ -5918,8 +6039,10 @@
 +void OxygenMenuPageHandler::NewIdentity(NewIdentityCallback callback) {
 +  if (!CanResetIdentity()) {
 +    std::move(callback).Run(/*success=*/false);
-+    return;
-+  }
+     return;
+   }
+-  oxygen::privacy::SetProtectionEnabled(
+-      *prefs_, oxygen::privacy::kAllProtections[id], enabled);
 +  oxygen::privacy::StartNewIdentity(
 +      *Profile::FromWebUI(web_ui_), GetSiteToReset(),
 +      mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(callback),
@@ -5940,14 +6063,19 @@
  }
  
  void OxygenMenuPageHandler::ShowUI() {
-@@ -111,8 +172,29 @@
-     protection->label = GetProtectionLabel(protections[i]);
-     protection->enabled =
+@@ -106,13 +182,29 @@
+ 
+   const auto& protections = oxygen::privacy::kAllProtections;
+   for (size_t i = 0; i < protections.size(); ++i) {
+-    auto protection = oxygen_menu::mojom::Protection::New();
+-    protection->id = static_cast<int32_t>(i);
+-    protection->label = GetProtectionLabel(protections[i]);
+-    protection->enabled =
++    state->protections[static_cast<oxygen_menu::mojom::Protection>(i)] =
          oxygen::privacy::IsProtectionEnabled(*prefs_, protections[i]);
-+    protection->has_levels =
-+        protections[i] == Protection::kFingerprintingProtection;
-     state->protections.push_back(std::move(protection));
-   }
+-    state->protections.push_back(std::move(protection));
+-  }
++  }
 +
 +  auto fingerprinting = oxygen_menu::mojom::FingerprintingSettings::New();
 +  fingerprinting->strong =
@@ -5967,304 +6095,1068 @@
 +  fingerprinting->all_sites = ResetsAllSites();
 +  state->fingerprinting = std::move(fingerprinting);
 +  state->can_reset_identity = CanResetIdentity();
++  state->blocked_sites = GetBlockedSites(GetActiveTab(web_ui_));
    return state;
  }
  
 --- a/chrome/browser/resources/oxygen_menu/oxygen_menu.html
 +++ b/chrome/browser/resources/oxygen_menu/oxygen_menu.html
-@@ -232,6 +232,88 @@
-         text-transform: uppercase;
+@@ -7,300 +7,458 @@
+       /* Oxygen frost palette, light by default; html[dark] for dark. */
+       html {
+         --ox-ink: #101722;
+-        --ox-ink-2: rgba(16, 23, 34, 0.58);
+-        --ox-ink-3: rgba(16, 23, 34, 0.40);
++        --ox-ink-2: rgba(16, 23, 34, 0.66);
+         --ox-bg-top: #FBFCFE;
+-        --ox-bg-bottom: #EFF3F7;
+-        --ox-card: rgba(255, 255, 255, 0.78);
+-        --ox-card-hover: rgba(255, 255, 255, 0.98);
+-        --ox-hairline: rgba(18, 32, 52, 0.08);
+-        --ox-sheen: rgba(255, 255, 255, 0.95);
+-        --ox-glow: rgba(150, 190, 225, 0.42);
+-        --ox-ice-ring: rgba(98, 136, 170, 0.55);
+-        --ox-track-on: #5E7D99;
+-        --ox-thumb-on: #FFFFFF;
+-        --ox-track-off: rgba(18, 32, 52, 0.14);
+-        --ox-thumb-off: #FFFFFF;
+-        --ox-status-on: #3E6F8F;
++        --ox-bg-bottom: #EDF2F7;
++        --ox-panel: rgba(255, 255, 255, 0.8);
++        --ox-hover: rgba(18, 32, 52, 0.05);
++        --ox-hairline: rgba(18, 32, 52, 0.09);
++        --ox-glow: rgba(150, 190, 225, 0.45);
++        --ox-focus: #4F7FA5;
++        --ox-accent: #35627F;
++        --ox-accent-ink: #FFFFFF;
++        --ox-track-off: rgba(18, 32, 52, 0.22);
++        --ox-thumb: #FFFFFF;
+ 
+         background: linear-gradient(180deg, var(--ox-bg-top), var(--ox-bg-bottom));
+         color: var(--ox-ink);
+-        font-family: "Segoe UI Variable Text", "Segoe UI Variable Display",
+-            -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+-        -webkit-font-smoothing: antialiased;
++        font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
++        font-size: 13px;
++        line-height: 1.4;
        }
  
-+      .note {
-+        color: var(--ox-ink-3);
-+        font-size: 12px;
-+        font-weight: 400;
+       html[dark] {
+         --ox-ink: #EEF3F8;
+-        --ox-ink-2: rgba(226, 235, 245, 0.60);
+-        --ox-ink-3: rgba(226, 235, 245, 0.38);
+-        --ox-bg-top: #171B23;
+-        --ox-bg-bottom: #0F1218;
+-        --ox-card: rgba(255, 255, 255, 0.04);
+-        --ox-card-hover: rgba(255, 255, 255, 0.075);
+-        --ox-hairline: rgba(220, 236, 252, 0.08);
+-        --ox-sheen: rgba(255, 255, 255, 0.05);
+-        --ox-glow: rgba(178, 214, 244, 0.20);
+-        --ox-ice-ring: rgba(214, 234, 252, 0.6);
+-        --ox-track-on: #D6E6F4;
+-        --ox-thumb-on: #10141B;
+-        --ox-track-off: rgba(220, 236, 252, 0.14);
+-        --ox-thumb-off: rgba(238, 243, 248, 0.88);
+-        --ox-status-on: #BFDDF5;
++        --ox-ink-2: rgba(226, 235, 245, 0.68);
++        --ox-bg-top: #1A1F28;
++        --ox-bg-bottom: #10141B;
++        --ox-panel: rgba(220, 236, 252, 0.055);
++        --ox-hover: rgba(220, 236, 252, 0.07);
++        --ox-hairline: rgba(220, 236, 252, 0.1);
++        --ox-glow: rgba(178, 214, 244, 0.22);
++        --ox-focus: #BFDDF5;
++        --ox-accent: #CFE3F4;
++        --ox-accent-ink: #10141B;
++        --ox-track-off: rgba(220, 236, 252, 0.22);
+       }
+ 
+       * {
+         box-sizing: border-box;
 +      }
 +
-+      .levels,
-+      .levels + .row {
-+        border-top: 1px solid var(--ox-hairline);
++      [hidden] {
++        display: none !important;
+       }
+ 
+       body {
+         margin: 0;
+         user-select: none;
+-        width: 304px;
++        width: 320px;
 +      }
 +
-+      .level {
-+        box-sizing: border-box;
-+        cursor: pointer;
-+        padding-inline-start: 28px;
-+      }
-+
-+      .level .label {
-+        display: flex;
-+        flex-direction: column;
-+      }
-+
-+      .level input {
-+        appearance: none;
-+        border: 1.5px solid var(--ox-ink-3);
-+        border-radius: 50%;
-+        box-sizing: border-box;
-+        flex-shrink: 0;
-+        height: 16px;
++      h1,
++      h2,
++      p {
++        font-size: inherit;
++        font-weight: inherit;
 +        margin: 0;
-+        outline: none;
-+        transition: border 220ms ease;
-+        width: 16px;
+       }
+ 
+       button {
+         background: none;
+         border: 0;
++        border-radius: 10px;
+         color: inherit;
+         cursor: pointer;
+         font: inherit;
++        padding: 0;
++        text-align: start;
 +      }
 +
-+      .level input:checked {
-+        border: 5px solid var(--ox-track-on);
++      button:disabled {
++        cursor: default;
 +      }
 +
-+      .level:has(:focus-visible) {
-+        box-shadow: inset 0 0 0 2px var(--ox-ice-ring);
++      :focus-visible {
++        outline: 2px solid var(--ox-focus);
++        outline-offset: 1px;
 +      }
 +
-+      .action {
-+        padding-block: 9px;
++      .view {
++        padding: 16px;
 +      }
 +
-+      .action .label {
-+        display: flex;
-+        flex-direction: column;
-+        gap: 1px;
++      h2 {
++        font-size: 13.5px;
++        font-weight: 600;
 +      }
 +
-+      .action .label > :first-child {
-+        color: var(--ox-status-on);
++      .detail {
++        color: var(--ox-ink-2);
++        font-size: 12.5px;
 +      }
 +
-+      .section-toggle {
++      /* Status */
++      .status {
 +        align-items: center;
 +        display: flex;
-+        gap: 6px;
++        flex-direction: column;
++        padding: 8px 0 18px;
++        text-align: center;
++      }
++
++      .ring {
++        height: 76px;
++        margin-bottom: 12px;
++        position: relative;
++        width: 76px;
++      }
++
++      .ring::before {
++        background: radial-gradient(circle, var(--ox-glow), transparent 68%);
++        content: '';
++        inset: -26px;
++        position: absolute;
++        transition: opacity 300ms;
++      }
++
++      .ring img {
++        height: 100%;
++        position: relative;
++        transition: filter 300ms, opacity 300ms;
 +        width: 100%;
 +      }
 +
-+      .section-toggle::after {
-+        border-bottom: 1.5px solid currentColor;
-+        border-right: 1.5px solid currentColor;
-+        content: '';
-+        height: 5px;
-+        transform: rotate(-45deg);
-+        transition: transform 200ms ease;
-+        width: 5px;
++      .inactive .ring::before {
++        opacity: 0;
 +      }
 +
-+      .section-toggle[aria-expanded="true"]::after {
++      .inactive .ring img {
++        filter: grayscale(1);
++        opacity: 0.4;
++      }
++
++      h1 {
++        font-size: 18px;
++        font-weight: 650;
++        letter-spacing: -0.01em;
++        max-width: 100%;
++        overflow: hidden;
++        text-overflow: ellipsis;
++        white-space: nowrap;
++      }
++
++      .pause {
++        border: 1px solid var(--ox-hairline);
++        border-radius: 999px;
++        font-weight: 550;
++        margin-top: 12px;
++        padding: 5px 14px;
++      }
++
++      .pause:hover {
++        background: var(--ox-hover);
++      }
++
++      .resume {
++        background: var(--ox-accent);
++        border-color: transparent;
++        color: var(--ox-accent-ink);
++      }
++
++      /* Sections */
++      .section {
++        border-top: 1px solid var(--ox-hairline);
++        padding: 14px 0;
++      }
++
++      .blocked {
++        align-items: center;
++        border-top: 1px solid var(--ox-hairline);
++        border-radius: 0;
++        display: flex;
++        gap: 8px;
++        padding: 14px 0;
++        width: 100%;
++      }
++
++      .blocked span {
++        flex: 1;
++      }
++
++      .blocked strong {
++        font-size: 15px;
++        font-variant-numeric: tabular-nums;
++        font-weight: 650;
++      }
++
++      .chevron {
++        border-bottom: 1.5px solid var(--ox-ink-2);
++        border-right: 1.5px solid var(--ox-ink-2);
++        height: 7px;
++        margin-inline-end: 4px;
++        transform: rotate(-45deg);
++        transition: transform 160ms;
++        width: 7px;
++      }
++
++      [aria-expanded="true"] > .chevron {
 +        transform: rotate(45deg);
 +      }
 +
-+      .section-toggle:focus-visible {
++      .back .chevron {
++        margin: 0;
++        transform: rotate(135deg);
++      }
++
++      .blocked-sites {
++        list-style: none;
++        margin: 0 0 14px;
++        max-height: 148px;
++        overflow-y: auto;
++        padding: 0;
++      }
++
++      .blocked-sites li {
++        display: flex;
++        gap: 12px;
++        padding: 3px 4px 3px 0;
++      }
++
++      .blocked-sites span:first-child {
++        flex: 1;
++        overflow: hidden;
++        text-overflow: ellipsis;
++        white-space: nowrap;
++      }
++
++      .blocked-sites span:last-child {
++        color: var(--ox-ink-2);
++        font-variant-numeric: tabular-nums;
++      }
++
++      /* One choice out of a few */
++      .choice {
++        background: var(--ox-hover);
++        border: 0;
++        border-radius: 10px;
++        display: flex;
++        margin: 10px 0 8px;
++        min-width: 0;
++        padding: 3px;
++      }
++
++      .choice label {
++        border-radius: 8px;
++        color: var(--ox-ink-2);
++        cursor: pointer;
++        flex: 1;
++        font-weight: 550;
++        padding: 5px 4px;
++        text-align: center;
++        transition: background-color 160ms, color 160ms;
++      }
++
++      .choice label:hover {
 +        color: var(--ox-ink);
 +      }
 +
++      .choice label:has(:checked) {
++        background: var(--ox-accent);
++        color: var(--ox-accent-ink);
++      }
++
++      .choice label:has(:focus-visible) {
++        outline: 2px solid var(--ox-focus);
++        outline-offset: 1px;
++      }
++
++      .choice input {
++        appearance: none;
+         margin: 0;
+         outline: none;
+-        padding: 0;
+-        text-align: start;
+-      }
+-
+-      .menu {
+-        display: flex;
+-        flex-direction: column;
+-        gap: 12px;
+-        padding: 18px 14px 14px;
+-      }
+-
+-      /* Header */
+-      .hero {
++        position: absolute;
++      }
++
++      .identity {
++        background: var(--ox-panel);
++        border: 1px solid var(--ox-hairline);
++        font-weight: 600;
++        margin-bottom: 8px;
++        padding: 9px;
++        text-align: center;
++        width: 100%;
++      }
++
++      .identity:not(:disabled):hover {
++        background: var(--ox-hover);
++      }
++
++      .identity:disabled {
++        color: var(--ox-ink-2);
++      }
++
++      .customize {
+         align-items: center;
++        border-top: 1px solid var(--ox-hairline);
++        border-radius: 0;
++        display: flex;
++        font-weight: 550;
++        justify-content: space-between;
++        margin-bottom: -6px;
++        padding: 14px 0 8px;
++        width: 100%;
++      }
++
++      /* Customize */
++      .top {
++        align-items: center;
++        display: flex;
++        gap: 10px;
++        margin: -4px 0 12px -6px;
++      }
++
++      .top h1 {
++        font-size: 15px;
++      }
++
++      .back {
++        display: grid;
++        height: 30px;
++        place-items: center;
++        width: 30px;
++      }
++
++      .back:hover {
++        background: var(--ox-hover);
++      }
++
++      .setting {
++        align-items: center;
++        border-radius: 8px;
+         display: flex;
+         gap: 14px;
+-        padding: 0 4px 2px;
+-      }
+-
+-      .ring-wrap {
+-        flex-shrink: 0;
+-        height: 46px;
+-        position: relative;
+-        width: 46px;
+-      }
+-
+-      .ring-wrap::before {
+-        background: radial-gradient(circle, var(--ox-glow), transparent 68%);
+-        content: '';
+-        inset: -14px;
+-        position: absolute;
+-        transition: opacity 400ms ease;
+-      }
+-
+-      .ring {
+-        height: 46px;
+-        position: relative;
+-        transition: filter 400ms ease, opacity 400ms ease,
+-            transform 500ms cubic-bezier(0.2, 0.9, 0.25, 1);
+-        width: 46px;
+-      }
+-
+-      .paused .ring-wrap::before {
+-        opacity: 0;
+-      }
+-
+-      .paused .ring {
+-        filter: grayscale(1);
++        padding: 7px 0;
++        width: 100%;
++      }
++
++      .setting > span:first-child {
++        flex: 1;
++      }
++
++      .setting .detail {
++        display: block;
++      }
++
++      .setting:disabled {
+         opacity: 0.45;
+-        transform: scale(0.92);
+-      }
+-
+-      .titles {
+-        display: flex;
+-        flex-direction: column;
+-        gap: 2px;
+-        min-width: 0;
+-      }
+-
+-      .title {
+-        font-size: 17px;
+-        font-weight: 650;
+-        letter-spacing: -0.02em;
+-      }
+-
+-      .status {
+-        align-items: center;
+-        color: var(--ox-ink-2);
+-        display: flex;
+-        font-size: 12.5px;
+-        gap: 6px;
+-        overflow: hidden;
+-        white-space: nowrap;
+-      }
+-
+-      .status-dot {
+-        background: var(--ox-status-on);
+-        border-radius: 50%;
+-        box-shadow: 0 0 8px var(--ox-status-on);
+-        flex-shrink: 0;
+-        height: 6px;
+-        transition: background-color 300ms ease, box-shadow 300ms ease;
+-        width: 6px;
+-      }
+-
+-      .paused .status-dot {
+-        background: var(--ox-ink-3);
+-        box-shadow: none;
+-      }
+-
+-      #statusText {
+-        overflow: hidden;
+-        text-overflow: ellipsis;
+-      }
+-
+-      /* Switch rows */
+-      .card {
+-        background: var(--ox-card);
+-        border: 1px solid var(--ox-hairline);
+-        border-radius: 14px;
+-        box-shadow: inset 0 1px 0 var(--ox-sheen);
+-        overflow: hidden;
+-      }
+-
+-      .card[hidden] {
+-        display: none;
+-      }
+-
+-      .row {
+-        align-items: center;
+-        display: flex;
+-        gap: 12px;
+-        min-height: 44px;
+-        padding: 0 14px;
+-        transition: background-color 160ms ease, opacity 300ms ease;
+-        width: 100%;
+-      }
+-
+-      .row + .row {
+-        border-top: 1px solid var(--ox-hairline);
+-      }
+-
+-      .row:hover {
+-        background: var(--ox-card-hover);
+-      }
+-
+-      .row:focus-visible {
+-        box-shadow: inset 0 0 0 2px var(--ox-ice-ring);
+-      }
+-
+-      .row[disabled] {
+-        cursor: default;
+-        opacity: 0.42;
+-      }
+-
+-      .row[disabled]:hover {
+-        background: none;
+-      }
+-
+-      .label {
+-        flex: 1;
+-        font-size: 13.5px;
+-        font-weight: 500;
+-      }
+-
+-      .site-row .label {
+-        display: flex;
+-        flex-direction: column;
+-      }
+-
+-      .site-name {
+-        color: var(--ox-ink-3);
+-        font-size: 12px;
+-        font-weight: 400;
+-      }
+-
+-      .section {
+-        color: var(--ox-ink-3);
+-        font-size: 11px;
+-        font-weight: 600;
+-        letter-spacing: 0.06em;
+-        padding: 2px 6px 0;
+-        text-transform: uppercase;
++      }
++
++      h2 + .setting {
++        margin-top: 4px;
+       }
+ 
        .switch {
          background: var(--ox-track-off);
          border-radius: 999px;
-@@ -299,7 +381,38 @@
-       </div>
+         flex-shrink: 0;
+-        height: 22px;
+-        position: relative;
+-        transition: background-color 220ms ease;
+-        width: 38px;
++        height: 20px;
++        padding: 3px;
++        transition: background-color 160ms;
++        width: 34px;
+       }
  
-       <div class="section">Protections</div>
--      <div id="protections" class="card"></div>
-+      <div id="protections" class="card">
-+        <div id="levels" class="levels" role="radiogroup"
-+            aria-label="Fingerprinting protection level" hidden>
-+          <label class="row level">
-+            <span class="label">
-+              <span>Standard</span>
-+              <span class="note">Hides the fonts you added</span>
-+            </span>
-+            <input id="standardLevel" type="radio" name="level">
-+          </label>
-+          <label class="row level">
-+            <span class="label">
-+              <span>Strong</span>
-+              <span class="note">Also shows each site a different device</span>
-+            </span>
-+            <input id="strongLevel" type="radio" name="level">
-+          </label>
-+        </div>
+       .switch::after {
+-        background: var(--ox-thumb-off);
++        background: var(--ox-thumb);
+         border-radius: 50%;
+-        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+         content: '';
+-        height: 16px;
+-        left: 3px;
+-        position: absolute;
+-        top: 3px;
+-        transition: background-color 220ms ease,
+-            transform 280ms cubic-bezier(0.2, 0.9, 0.25, 1.15);
+-        width: 16px;
++        display: block;
++        height: 14px;
++        transition: background-color 160ms, transform 160ms;
++        width: 14px;
+       }
+ 
+       [aria-checked="true"] > .switch {
+-        background: var(--ox-track-on);
++        background: var(--ox-accent);
+       }
+ 
+       [aria-checked="true"] > .switch::after {
+-        background: var(--ox-thumb-on);
+-        transform: translateX(16px);
++        background: var(--ox-accent-ink);
++        transform: translateX(14px);
+       }
+ 
+       @media (prefers-reduced-motion: reduce) {
+         * {
+-          transition-duration: 1ms !important;
++          transition: none !important;
+         }
+       }
+     </style>
+   </head>
+   <body>
+-    <div id="menu" class="menu">
+-      <div class="hero">
+-        <div class="ring-wrap">
+-          <img class="ring" src="oxygen_logo.png" alt="">
++    <main id="overview" class="view">
++      <div class="status">
++        <div class="ring"><img src="oxygen_logo.png" alt=""></div>
++        <h1 id="title"></h1>
++        <p id="statusText" class="detail" role="status"></p>
++        <button id="pause" class="pause" type="button"></button>
 +      </div>
 +
-+      <div class="card">
-+        <button id="newIdentity" class="row action" type="button">
-+          <span class="label">
-+            <span>New identity</span>
-+            <span id="identityNote" class="note"></span>
-+          </span>
++      <div id="controls">
++        <div id="blockedSection">
++          <button id="blocked" class="blocked" type="button"
++              aria-expanded="false" aria-controls="blockedSites">
++            <span id="blockedText"></span>
++            <i class="chevron" aria-hidden="true"></i>
++          </button>
++          <ul id="blockedSites" class="blocked-sites" hidden></ul>
+         </div>
+-        <div class="titles">
+-          <div class="title">Oxygen</div>
+-          <div class="status">
+-            <span class="status-dot" aria-hidden="true"></span>
+-            <span id="statusText" role="status"></span>
++
++        <section class="section">
++          <h2 id="levelTitle">Fingerprinting protection</h2>
++          <div id="level" class="choice" role="radiogroup"
++              aria-labelledby="levelTitle" aria-describedby="levelText">
++            <label><input type="radio" name="level" value="off">Off</label>
++            <label><input type="radio" name="level" value="standard">Standard</label>
++            <label><input type="radio" name="level" value="strong">Strong</label>
+           </div>
++          <p id="levelText" class="detail"></p>
++        </section>
++
++        <section class="section">
++          <button id="newIdentity" class="identity" type="button"
++              aria-describedby="identityText">New identity</button>
++          <p id="identityText" class="detail" role="status"></p>
++        </section>
++      </div>
++
++      <button id="customize" class="customize" type="button">
++        Customize
++        <i class="chevron" aria-hidden="true"></i>
++      </button>
++    </main>
++
++    <main id="settings" class="view" hidden>
++      <div class="top">
++        <button id="back" class="back" type="button" aria-label="Back">
++          <i class="chevron" aria-hidden="true"></i>
 +        </button>
++        <h1>Customize</h1>
 +      </div>
-+
-+      <button id="advancedToggle" class="section section-toggle" type="button"
-+          aria-expanded="false" aria-controls="advanced">Advanced</button>
-+      <div id="advanced" class="card" hidden></div>
-     </div>
++      <section id="blockingSettings" class="section">
++        <h2>Blocking</h2>
++      </section>
++      <section id="fingerprintingSettings" class="section">
++        <h2>Fingerprinting protection</h2>
++      </section>
++      <section id="identitySettings" class="section">
++        <h2 id="scopeTitle">New identity</h2>
++        <div id="scope" class="choice" role="radiogroup"
++            aria-labelledby="scopeTitle">
++          <label><input type="radio" name="scope" value="site">This site</label>
++          <label><input type="radio" name="scope" value="all">All sites</label>
+         </div>
+-      </div>
+-
+-      <div id="siteCard" class="card" hidden>
+-        <button id="siteRow" class="row site-row" type="button" role="switch"
+-            aria-checked="true">
+-          <span class="label">
+-            <span>Protections on this site</span>
+-            <span id="siteName" class="site-name"></span>
+-          </span>
+-          <span class="switch" aria-hidden="true"></span>
+-        </button>
+-      </div>
+-
+-      <div class="section">Protections</div>
+-      <div id="protections" class="card"></div>
+-    </div>
++      </section>
++    </main>
  
      <script type="module" src="oxygen_menu.js"></script>
+   </body>
 --- a/chrome/browser/resources/oxygen_menu/oxygen_menu.ts
 +++ b/chrome/browser/resources/oxygen_menu/oxygen_menu.ts
-@@ -4,7 +4,7 @@
+@@ -4,89 +4,289 @@
  
  import {assert} from 'chrome://resources/js/assert.js';
  
 -import type {MenuState, Protection} from './oxygen_menu.mojom-webui.js';
-+import type {FingerprintingSettings, MenuState, Protection} from './oxygen_menu.mojom-webui.js';
- import {browserProxyFactory} from './oxygen_menu.mojom-webui.js';
+-import {browserProxyFactory} from './oxygen_menu.mojom-webui.js';
++import type {BlockedSite, FingerprintingSettings, MenuState} from './oxygen_menu.mojom-webui.js';
++import {browserProxyFactory, Protection} from './oxygen_menu.mojom-webui.js';
  
  const {callbackRouter, handler} = browserProxyFactory.getInstance();
-@@ -21,11 +21,43 @@
- const siteRow = getElement<HTMLButtonElement>('siteRow');
- const siteName = getElement<HTMLElement>('siteName');
- const protectionsCard = getElement<HTMLElement>('protections');
-+const levels = getElement<HTMLElement>('levels');
-+const standardLevel = getElement<HTMLInputElement>('standardLevel');
-+const strongLevel = getElement<HTMLInputElement>('strongLevel');
-+const newIdentityRow = getElement<HTMLButtonElement>('newIdentity');
-+const identityNote = getElement<HTMLElement>('identityNote');
-+const advancedToggle = getElement<HTMLButtonElement>('advancedToggle');
-+const advancedCard = getElement<HTMLElement>('advanced');
-+
-+const TAMPERING_NOTE = 'Some sites see this as tampering';
-+
-+// The switches in the Advanced section.
-+const ADVANCED_SETTINGS: Array<{
-+  key: keyof FingerprintingSettings,
-+  label: string,
-+  note?: string,
-+}> = [
-+  {key: 'canvas', label: 'Canvas and WebGL noise', note: TAMPERING_NOTE},
-+  {key: 'audio', label: 'Audio noise', note: TAMPERING_NOTE},
-+  {key: 'fonts', label: 'Hide installed fonts'},
-+  {
-+    key: 'hardware',
-+    label: 'Common CPU and memory values',
-+    note: TAMPERING_NOTE,
-+  },
-+  {key: 'sessionOnly', label: 'New identity after restart'},
-+  {key: 'allSites', label: 'New identity resets all sites'},
-+];
-+
-+let fingerprinting: FingerprintingSettings|null = null;
-+const advancedRows = new Map<keyof FingerprintingSettings, HTMLButtonElement>();
  
- // Rows of the protection switches, by protection id.
- const protectionRows = new Map<number, HTMLButtonElement>();
+-function getElement<T extends HTMLElement>(id: string): T {
++// How often the menu looks for changes of the page, like more blocked requests.
++const REFRESH_INTERVAL_MS = 1000;
++
++function getElement<T extends HTMLElement = HTMLElement>(id: string): T {
+   const element = document.getElementById(id);
+   assert(element);
+   return element as T;
+ }
  
+-const menu = getElement<HTMLElement>('menu');
+-const statusText = getElement<HTMLElement>('statusText');
+-const siteCard = getElement<HTMLElement>('siteCard');
+-const siteRow = getElement<HTMLButtonElement>('siteRow');
+-const siteName = getElement<HTMLElement>('siteName');
+-const protectionsCard = getElement<HTMLElement>('protections');
+-
+-// Rows of the protection switches, by protection id.
+-const protectionRows = new Map<number, HTMLButtonElement>();
+-
 -function createProtectionRow(protection: Protection): HTMLButtonElement {
-+function createSwitchRow(
-+    text: string, note: string|undefined,
-+    onToggle: (enabled: boolean) => void): HTMLButtonElement {
-   const row = document.createElement('button');
-   row.type = 'button';
-   row.className = 'row';
-@@ -33,7 +65,17 @@
- 
-   const label = document.createElement('span');
-   label.className = 'label';
--  label.textContent = protection.label;
-+  if (note) {
-+    row.classList.add('site-row');
-+    const title = document.createElement('span');
-+    title.textContent = text;
-+    const detail = document.createElement('span');
-+    detail.className = 'note';
-+    detail.textContent = note;
-+    label.append(title, detail);
-+  } else {
-+    label.textContent = text;
-+  }
- 
-   const toggle = document.createElement('span');
-   toggle.className = 'switch';
-@@ -43,9 +85,32 @@
-   row.addEventListener('click', () => {
-     const enabled = row.getAttribute('aria-checked') !== 'true';
-     row.setAttribute('aria-checked', String(enabled));
--    handler.setProtectionEnabled(protection.id, enabled);
-+    onToggle(enabled);
-   });
-   return row;
++const overview = getElement('overview');
++const settings = getElement('settings');
++const pauseButton = getElement<HTMLButtonElement>('pause');
++const blockedButton = getElement<HTMLButtonElement>('blocked');
++const blockedText = getElement('blockedText');
++const blockedSites = getElement('blockedSites');
++const identityButton = getElement<HTMLButtonElement>('newIdentity');
++const identityText = getElement('identityText');
++
++let state: MenuState|null = null;
++let isDeleting = false;
++
++// Puts the settings of the second page in line with the state.
++const updateSettings: Array<(state: MenuState) => void> = [];
++
++// Choices ---------------------------------------------------------------------
++
++function getChoice(id: string): string {
++  return getElement(id).querySelector<HTMLInputElement>(':checked')!.value;
 +}
 +
-+function createProtectionRow(protection: Protection): HTMLButtonElement {
-+  return createSwitchRow(
-+      protection.label, undefined,
-+      enabled => handler.setProtectionEnabled(protection.id, enabled));
++function setChoice(id: string, value: string) {
++  for (const input of getElement(id).querySelectorAll('input')) {
++    input.checked = input.value === value;
++  }
 +}
 +
 +function changeFingerprinting(change: Partial<FingerprintingSettings>) {
-+  if (fingerprinting) {
-+    fingerprinting = {...fingerprinting, ...change};
-+    handler.setFingerprintingSettings(fingerprinting);
++  assert(state);
++  handler.setFingerprintingSettings({...state.fingerprinting, ...change});
++}
++
++// First page ------------------------------------------------------------------
++
++const LEVEL_TEXTS: Record<string, string> = {
++  off: 'Sites see your real device.',
++  standard: 'Hides the fonts you added.',
++  strong: 'Shows each site a different device.',
++};
++
++function getLevel({protections, fingerprinting}: MenuState): string {
++  if (!protections[Protection.kFingerprinting]) {
++    return 'off';
++  }
++  return fingerprinting.strong ? 'strong' : 'standard';
++}
++
++function renderStatus({site, siteEnabled, protections}: MenuState) {
++  const paused = !!site && !siteEnabled;
++  const isOn = Object.values(protections).some(Boolean);
++  overview.classList.toggle('inactive', paused || !isOn);
++  getElement('title').textContent = site || 'Oxygen';
++  getElement('statusText').textContent = !isOn ?
++      'All protections are off' :
++      !site  ? 'Open a website to see its protection' :
++      paused ? 'Paused on this site' :
++               'Protected';
++  pauseButton.hidden = !site || !isOn;
++  pauseButton.classList.toggle('resume', paused);
++  pauseButton.textContent = paused ? 'Resume' : 'Pause on this site';
++  // Nothing else applies to a site while it is paused.
++  getElement('controls').hidden = paused;
++}
++
++function renderBlocked({site, protections, blockedSites: sites}: MenuState) {
++  getElement('blockedSection').hidden = !site;
++  const count = sites.reduce((sum, {count}) => sum + count, 0);
++  const isOn =
++      protections[Protection.kAds] || protections[Protection.kTrackers];
++  if (count > 0) {
++    const number = document.createElement('strong');
++    number.textContent = count.toLocaleString();
++    blockedText.replaceChildren(
++        number,
++        count === 1 ? ' ad or tracker blocked' : ' ads and trackers blocked');
++  } else {
++    blockedText.textContent = isOn ? 'Nothing to block on this page' :
++                                     'Ad and tracker blocking is off';
++  }
++  blockedButton.disabled = count === 0;
++  blockedButton.querySelector<HTMLElement>('.chevron')!.hidden = count === 0;
++  if (count === 0) {
++    showBlockedSites(false);
++  }
++  blockedSites.replaceChildren(...sites.map(createBlockedSite));
++}
++
++function createBlockedSite({site, count}: BlockedSite): HTMLElement {
++  const item = document.createElement('li');
++  for (const text of [site, count.toLocaleString()]) {
++    item.append(Object.assign(document.createElement('span'), {
++      textContent: text,
++    }));
++  }
++  return item;
++}
++
++function showBlockedSites(show: boolean) {
++  blockedButton.setAttribute('aria-expanded', String(show));
++  blockedSites.hidden = !show;
++}
++
++function getIdentityText({site, canResetIdentity, fingerprinting}: MenuState) {
++  if (canResetIdentity) {
++    return fingerprinting.allSites ?
++        'Every site forgets you. Deletes all cookies and site data.' :
++        'This site forgets you. Deletes its cookies and data.';
++  }
++  return site || fingerprinting.allSites ?
++      'Needs fingerprinting protection.' :
++      'Open a website to use this.';
++}
++
++function render(newState: MenuState) {
++  state = newState;
++  document.documentElement.toggleAttribute('dark', state.dark);
++  renderStatus(state);
++  renderBlocked(state);
++  setChoice('level', getLevel(state));
++  getElement('levelText').textContent = LEVEL_TEXTS[getLevel(state)]!;
++  identityButton.disabled = !state.canResetIdentity;
++  identityText.textContent = getIdentityText(state);
++  setChoice('scope', state.fingerprinting.allSites ? 'all' : 'site');
++  updateSettings.forEach(update => update(newState));
++}
++
++// Second page -----------------------------------------------------------------
++
++function addSwitch(
++    sectionId: string, label: string, detail: string,
++    isOn: (state: MenuState) => boolean, onToggle: (on: boolean) => void) {
+   const row = document.createElement('button');
+   row.type = 'button';
+-  row.className = 'row';
++  row.className = 'setting';
+   row.setAttribute('role', 'switch');
+-
+-  const label = document.createElement('span');
+-  label.className = 'label';
+-  label.textContent = protection.label;
+-
+-  const toggle = document.createElement('span');
+-  toggle.className = 'switch';
+-  toggle.setAttribute('aria-hidden', 'true');
+-
+-  row.append(label, toggle);
++  const text = document.createElement('span');
++  text.append(label);
++  if (detail) {
++    text.append(Object.assign(document.createElement('span'), {
++      className: 'detail',
++      textContent: detail,
++    }));
++  }
++  row.append(text, Object.assign(document.createElement('span'), {
++    className: 'switch',
++  }));
+   row.addEventListener('click', () => {
+-    const enabled = row.getAttribute('aria-checked') !== 'true';
+-    row.setAttribute('aria-checked', String(enabled));
+-    handler.setProtectionEnabled(protection.id, enabled);
++    const on = row.getAttribute('aria-checked') !== 'true';
++    row.setAttribute('aria-checked', String(on));
++    onToggle(on);
+   });
+-  return row;
+-}
+-
+-function render(state: MenuState) {
+-  document.documentElement.toggleAttribute('dark', state.dark);
+-
+-  const isSite = state.site.length > 0;
+-  const paused = isSite && !state.siteEnabled;
+-  menu.classList.toggle('paused', paused);
+-  statusText.textContent = !isSite ? 'Privacy protections' :
+-      paused                       ? `Paused on ${state.site}` :
+-                                     `Protecting ${state.site}`;
+-
+-  siteCard.hidden = !isSite;
+-  siteName.textContent = state.site;
+-  siteRow.setAttribute('aria-checked', String(state.siteEnabled));
+-
+-  for (const protection of state.protections) {
+-    let row = protectionRows.get(protection.id);
+-    if (!row) {
+-      row = createProtectionRow(protection);
+-      protectionRows.set(protection.id, row);
+-      protectionsCard.append(row);
+-    }
+-    row.setAttribute('aria-checked', String(protection.enabled));
+-    // The global switches don't apply on a site with protections paused.
+-    row.disabled = paused;
+-  }
+-}
+-
+-siteRow.addEventListener('click', () => {
+-  const enabled = siteRow.getAttribute('aria-checked') !== 'true';
+-  handler.setSiteProtectionsEnabled(enabled);
+-});
++  updateSettings.push(state => {
++    row.setAttribute('aria-checked', String(isOn(state)));
++    row.disabled = sectionId === 'fingerprintingSettings' &&
++        !state.protections[Protection.kFingerprinting];
++  });
++  getElement(sectionId).append(row);
++}
++
++function addProtection(
++    label: string, detail: string, protection: Protection) {
++  addSwitch(
++      'blockingSettings', label, detail,
++      state => state.protections[protection]!,
++      on => handler.setProtectionEnabled(protection, on));
++}
++
++function addFingerprintingSetting(
++    sectionId: string, label: string, detail: string,
++    key: keyof FingerprintingSettings) {
++  addSwitch(
++      sectionId, label, detail, state => state.fingerprinting[key],
++      on => changeFingerprinting({[key]: on}));
++}
++
++addProtection('Ads', '', Protection.kAds);
++addProtection('Trackers', '', Protection.kTrackers);
++addProtection(
++    'Tracking links', 'Removes tracking codes from addresses',
++    Protection.kLinks);
++addFingerprintingSetting(
++    'fingerprintingSettings', 'Hide fonts you added', '', 'fonts');
++addFingerprintingSetting(
++    'fingerprintingSettings', 'Image noise',
++    'Some sites see this as tampering', 'canvas');
++addFingerprintingSetting(
++    'fingerprintingSettings', 'Audio noise',
++    'Some sites see this as tampering', 'audio');
++addFingerprintingSetting(
++    'fingerprintingSettings', 'Common processor and memory',
++    'Not needed with Strong', 'hardware');
++addFingerprintingSetting(
++    'identitySettings', 'New identity after a restart', '', 'sessionOnly');
++
++function showSettings(show: boolean) {
++  overview.hidden = show;
++  settings.hidden = !show;
++}
++
++function switchPage(showsSettings: boolean) {
++  showSettings(showsSettings);
++  getElement(showsSettings ? 'back' : 'customize').focus({preventScroll: true});
++}
++
++// Events ----------------------------------------------------------------------
++
++pauseButton.addEventListener('click', () => {
++  assert(state);
++  handler.setSiteProtectionsEnabled(!state.siteEnabled);
++});
++
++blockedButton.addEventListener('click', () => {
++  showBlockedSites(blockedButton.getAttribute('aria-expanded') !== 'true');
++});
++
++getElement('level').addEventListener('change', () => {
++  const level = getChoice('level');
++  if (level !== 'off') {
++    changeFingerprinting({strong: level === 'strong'});
++  }
++  handler.setProtectionEnabled(Protection.kFingerprinting, level !== 'off');
++});
++
++identityButton.addEventListener('click', async () => {
++  isDeleting = true;
++  identityButton.disabled = true;
++  identityText.textContent = 'Deleting…';
++  const {success} = await handler.newIdentity();
++  isDeleting = false;
++  assert(state);
++  render(state);
++  if (!success) {
++    identityText.textContent = 'Some data could not be deleted. Try again.';
++  }
++});
++
++getElement('scope').addEventListener(
++    'change', () => changeFingerprinting({allSites: getChoice('scope') === 'all'}));
++getElement('customize').addEventListener('click', () => switchPage(true));
++getElement('back').addEventListener('click', () => switchPage(false));
++
++// Start -----------------------------------------------------------------------
++
++async function refresh() {
++  const {state: newState} = await handler.getState();
++  if (!isDeleting && JSON.stringify(newState) !== JSON.stringify(state)) {
++    render(newState);
 +  }
 +}
 +
-+function createAdvancedRows() {
-+  for (const setting of ADVANCED_SETTINGS) {
-+    const row = createSwitchRow(
-+        setting.label, setting.note,
-+        enabled => changeFingerprinting({[setting.key]: enabled}));
-+    advancedRows.set(setting.key, row);
-+    advancedCard.append(row);
-+  }
- }
++// The page stays loaded while the menu is closed, so it has to catch up before the
++// menu becomes visible again. It must not wait for an animation frame, because
++// hidden pages don't get any.
++async function open() {
++  showSettings(false);
++  showBlockedSites(false);
++  await refresh();
++  handler.showUI();
++}
  
- function render(state: MenuState) {
-@@ -68,11 +133,28 @@
-       row = createProtectionRow(protection);
-       protectionRows.set(protection.id, row);
-       protectionsCard.append(row);
-+      if (protection.hasLevels) {
-+        row.after(levels);
-+      }
-+    }
-+    if (protection.hasLevels) {
-+      levels.hidden = paused || !protection.enabled;
-     }
-     row.setAttribute('aria-checked', String(protection.enabled));
-     // The global switches don't apply on a site with protections paused.
-     row.disabled = paused;
-   }
-+
-+  fingerprinting = state.fingerprinting;
-+  standardLevel.checked = !fingerprinting.strong;
-+  strongLevel.checked = fingerprinting.strong;
-+  for (const [key, row] of advancedRows) {
-+    row.setAttribute('aria-checked', String(state.fingerprinting[key]));
-+  }
-+  newIdentityRow.disabled = !state.canResetIdentity;
-+  identityNote.textContent = state.fingerprinting.allSites ?
-+      'Deletes cookies, site data and cache of all sites' :
-+      'Deletes this site\'s cookies, data and cache';
- }
- 
- siteRow.addEventListener('click', () => {
-@@ -80,6 +162,25 @@
-   handler.setSiteProtectionsEnabled(enabled);
- });
- 
-+levels.addEventListener(
-+    'change', () => changeFingerprinting({strong: strongLevel.checked}));
-+
-+newIdentityRow.addEventListener('click', async () => {
-+  newIdentityRow.disabled = true;
-+  const {success} = await handler.newIdentity();
-+  newIdentityRow.disabled = false;
-+  if (!success) {
-+    identityNote.textContent = 'Some data could not be deleted. Try again.';
-+  }
-+});
-+
-+advancedToggle.addEventListener('click', () => {
-+  const expanded = advancedToggle.getAttribute('aria-expanded') !== 'true';
-+  advancedToggle.setAttribute('aria-expanded', String(expanded));
-+  advancedCard.hidden = !expanded;
-+});
-+
-+createAdvancedRows();
  callbackRouter.setState.addListener(render);
- 
- async function init() {
+-
+-async function init() {
+-  const {state} = await handler.getState();
+-  render(state);
+-  // Show the bubble once it has content to size itself to.
+-  requestAnimationFrame(() => handler.showUI());
+-}
+-
+-void init();
++document.addEventListener('visibilitychange', () => {
++  if (document.visibilityState === 'visible') {
++    void open();
++  }
++});
++setInterval(() => {
++  if (document.visibilityState === 'visible') {
++    void refresh();
++  }
++}, REFRESH_INTERVAL_MS);
++void open();
 --- /dev/null
 +++ b/chrome/browser/oxygen/privacy/fingerprinting/new_identity.h
 @@ -0,0 +1,42 @@

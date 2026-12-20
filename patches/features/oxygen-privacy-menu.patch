@@ -284,7 +284,7 @@
    } else {
 --- /dev/null
 +++ b/chrome/browser/ui/views/toolbar/oxygen_button.h
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,51 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -294,15 +294,19 @@
 +
 +#include <memory>
 +
++#include "base/scoped_observation.h"
++#include "base/time/time.h"
 +#include "chrome/browser/ui/views/toolbar/toolbar_button.h"
 +#include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/views/widget/widget.h"
++#include "ui/views/widget/widget_observer.h"
 +
 +class BrowserWindowInterface;
 +class WebUIBubbleManager;
 +
 +// The Oxygen ring next to the address bar. It opens the Oxygen menu
 +// (chrome://oxygen-menu.top-chrome), which holds the privacy protections.
-+class OxygenButton : public ToolbarButton {
++class OxygenButton : public ToolbarButton, public views::WidgetObserver {
 +  METADATA_HEADER(OxygenButton, ToolbarButton)
 +
 + public:
@@ -313,22 +317,35 @@
 +
 +  // ToolbarButton:
 +  void UpdateIcon() override;
++  bool OnMousePressed(const ui::MouseEvent& event) override;
++
++  // views::WidgetObserver:
++  void OnWidgetDestroying(views::Widget* widget) override;
 +
 + private:
 +  void ToggleMenu();
 +
 +  std::unique_ptr<WebUIBubbleManager> menu_;
++  base::ScopedObservation<views::Widget, views::WidgetObserver>
++      menu_observation_{this};
++  base::TimeTicks menu_closed_time_;
++
++  // Pressing the mouse already closes an open menu, because the menu loses the
++  // focus. The click that follows must not open it again.
++  bool press_closed_menu_ = false;
 +};
 +
 +#endif  // CHROME_BROWSER_UI_VIEWS_TOOLBAR_OXYGEN_BUTTON_H_
 --- /dev/null
 +++ b/chrome/browser/ui/views/toolbar/oxygen_button.cc
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,67 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "chrome/browser/ui/views/toolbar/oxygen_button.h"
++
++#include <utility>
 +
 +#include "base/functional/bind.h"
 +#include "chrome/browser/ui/views/bubble/webui_bubble_manager.h"
@@ -343,12 +360,13 @@
 +OxygenButton::OxygenButton(BrowserWindowInterface* browser)
 +    : ToolbarButton(base::BindRepeating(&OxygenButton::ToggleMenu,
 +                                        base::Unretained(this))),
-+      // Reloaded on every open, so the menu shows the current tab's site.
++      // The page updates itself whenever the menu opens. It must not be reloaded:
++      // a reload creates a new OxygenMenuUI, which can't show the menu because it
++      // is not connected to it (see WebUIContentsWrapperT::ReloadWebContents()).
 +      menu_(WebUIBubbleManager::Create<OxygenMenuUI>(
 +          browser,
 +          GURL(kChromeUIOxygenMenuURL),
-+          IDS_SETTINGS_PRIVACY,
-+          /*force_load_on_create=*/true)) {
++          IDS_SETTINGS_PRIVACY)) {
 +  SetTooltipText(u"Oxygen");
 +  GetViewAccessibility().SetName(u"Oxygen menu");
 +}
@@ -361,12 +379,29 @@
 +                ui::ImageModel::FromResourceId(IDR_OXYGEN_TOOLBAR_RING));
 +}
 +
++bool OxygenButton::OnMousePressed(const ui::MouseEvent& event) {
++  // The menu closes shortly before or after the press arrives here.
++  constexpr base::TimeDelta kJustNow = base::Milliseconds(100);
++  press_closed_menu_ =
++      menu_->GetBubbleWidget() ||
++      base::TimeTicks::Now() - menu_closed_time_ < kJustNow;
++  return ToolbarButton::OnMousePressed(event);
++}
++
++void OxygenButton::OnWidgetDestroying(views::Widget* widget) {
++  menu_observation_.Reset();
++  menu_closed_time_ = base::TimeTicks::Now();
++}
++
 +void OxygenButton::ToggleMenu() {
-+  if (menu_->GetBubbleWidget()) {
++  if (std::exchange(press_closed_menu_, false) || menu_->GetBubbleWidget()) {
 +    menu_->CloseBubble();
 +    return;
 +  }
 +  menu_->ShowBubble(this, views::BubbleBorder::TOP_RIGHT);
++  if (views::Widget* widget = menu_->GetBubbleWidget()) {
++    menu_observation_.Observe(widget);
++  }
 +}
 +
 +BEGIN_METADATA(OxygenButton)

@@ -103,7 +103,7 @@
    // id and routing id.
 --- /dev/null
 +++ b/chrome/browser/oxygen/privacy/network/BUILD.gn
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,83 @@
 +# Copyright 2026 The Oxygen Browser Authors
 +# Use of this source code is governed by a BSD-style license that can be
 +# found in the LICENSE file.
@@ -113,6 +113,8 @@
 +# Connects the filter to the browser's factories and frames.
 +source_set("network") {
 +  sources = [
++    "blocked_requests.cc",
++    "blocked_requests.h",
 +    "link_cleaning_throttle.cc",
 +    "link_cleaning_throttle.h",
 +    "request_filter.cc",
@@ -280,7 +282,7 @@
 +#endif  // CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_REQUEST_FILTER_H_
 --- /dev/null
 +++ b/chrome/browser/oxygen/privacy/network/request_filter.cc
-@@ -0,0 +1,266 @@
+@@ -0,0 +1,278 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -294,6 +296,7 @@
 +#include "base/memory/self_deleting.h"
 +#include "base/memory/weak_ptr.h"
 +#include "chrome/browser/oxygen/privacy/filtering/filter_engine.h"
++#include "chrome/browser/oxygen/privacy/network/blocked_requests.h"
 +#include "chrome/browser/oxygen/privacy/network/filtering_url_loader_factory.h"
 +#include "chrome/browser/oxygen/privacy/network/link_cleaning_throttle.h"
 +#include "chrome/browser/oxygen/privacy/network/request_policy.h"
@@ -302,6 +305,7 @@
 +#include "components/user_prefs/user_prefs.h"
 +#include "content/public/browser/browser_context.h"
 +#include "content/public/browser/global_routing_id.h"
++#include "content/public/browser/page.h"
 +#include "content/public/browser/render_frame_host.h"
 +#include "content/public/browser/render_process_host.h"
 +#include "content/public/browser/web_contents.h"
@@ -361,6 +365,16 @@
 +                        FilterLists lists) const override {
 +    return FilterEngine::Get().IsDocumentExempt(document_url, parent_origin,
 +                                                lists);
++  }
++
++  void DidBlock(const GURL& url) const override {
++    // Shared and service workers have no page to count for.
++    if (content::RenderFrameHost* frame =
++            content::RenderFrameHost::FromID(frame_id_)) {
++      BlockedRequests::GetOrCreateForPage(
++          frame->GetOutermostMainFrameOrEmbedder()->GetPage())
++          ->Add(url);
++    }
 +  }
 +
 + private:
@@ -2062,7 +2076,7 @@
 +}  // namespace oxygen::privacy
 --- /dev/null
 +++ b/chrome/browser/oxygen/privacy/network/request_policy.h
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,140 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2139,6 +2153,9 @@
 +    virtual bool IsDocumentExempt(const GURL& document_url,
 +                                  const url::Origin& parent_origin,
 +                                  FilterLists lists) const = 0;
++
++    // Called for every request that is blocked, but not for mere connections.
++    virtual void DidBlock(const GURL& url) const {}
 +  };
 +
 +  // Where the requests come from.
@@ -2202,7 +2219,7 @@
 +#endif  // CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_REQUEST_POLICY_H_
 --- /dev/null
 +++ b/chrome/browser/oxygen/privacy/network/request_policy.cc
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,272 @@
 +// Copyright 2026 The Oxygen Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2348,15 +2365,23 @@
 +
 +bool RequestPolicy::ShouldBlock(const network::ResourceRequest& request) const {
 +  const url_pattern_index::proto::ElementType type = GetElementType(request);
-+  return type != url_pattern_index::proto::ELEMENT_TYPE_UNSPECIFIED &&
-+         request.url.SchemeIsHTTPOrHTTPS() &&
-+         IsBlocked(request.url, type, GetTopLevelUrl(request));
++  if (type == url_pattern_index::proto::ELEMENT_TYPE_UNSPECIFIED ||
++      !request.url.SchemeIsHTTPOrHTTPS() ||
++      !IsBlocked(request.url, type, GetTopLevelUrl(request))) {
++    return false;
++  }
++  delegate_->DidBlock(request.url);
++  return true;
 +}
 +
 +bool RequestPolicy::ShouldBlock(
 +    const GURL& url,
 +    url_pattern_index::proto::ElementType type) const {
-+  return IsBlocked(url, type, page_.top_level_url);
++  if (!IsBlocked(url, type, page_.top_level_url)) {
++    return false;
++  }
++  delegate_->DidBlock(url);
++  return true;
 +}
 +
 +bool RequestPolicy::ShouldBlockConnection(
@@ -3907,5 +3932,72 @@
 +    request->url = *std::move(cleaned_url);
 +  }
 +}
++
++}  // namespace oxygen::privacy
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/network/blocked_requests.h
+@@ -0,0 +1,39 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_BLOCKED_REQUESTS_H_
++#define CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_BLOCKED_REQUESTS_H_
++
++#include <map>
++#include <string>
++
++#include "content/public/browser/page_user_data.h"
++
++class GURL;
++
++namespace oxygen::privacy {
++
++// Counts the ads and trackers that were blocked on a page, for the Oxygen menu.
++// Lives as long as the page and is never stored.
++class BlockedRequests : public content::PageUserData<BlockedRequests> {
++ public:
++  ~BlockedRequests() override;
++
++  void Add(const GURL& url);
++
++  // The number of blocked requests by the site that they were for.
++  const std::map<std::string, int>& sites() const { return sites_; }
++
++ private:
++  friend content::PageUserData<BlockedRequests>;
++  explicit BlockedRequests(content::Page& page);
++
++  std::map<std::string, int> sites_;
++
++  PAGE_USER_DATA_KEY_DECL();
++};
++
++}  // namespace oxygen::privacy
++
++#endif  // CHROME_BROWSER_OXYGEN_PRIVACY_NETWORK_BLOCKED_REQUESTS_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/privacy/network/blocked_requests.cc
+@@ -0,0 +1,22 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/privacy/network/blocked_requests.h"
++
++#include "chrome/browser/oxygen/privacy/oxygen_privacy_prefs.h"
++#include "url/gurl.h"
++
++namespace oxygen::privacy {
++
++BlockedRequests::BlockedRequests(content::Page& page) : PageUserData(page) {}
++
++BlockedRequests::~BlockedRequests() = default;
++
++void BlockedRequests::Add(const GURL& url) {
++  ++sites_[GetSiteKey(url)];
++}
++
++PAGE_USER_DATA_KEY_IMPL(BlockedRequests);
 +
 +}  // namespace oxygen::privacy
