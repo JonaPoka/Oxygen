@@ -1,0 +1,60 @@
+<!doctype html>
+<!-- Cookie banners of several kinds, chosen by ?tool=. Reports what was clicked
+     or called after a few seconds. -->
+<meta charset="utf-8">
+<title>Cookies</title>
+<script>
+  const calls = [];
+  const tool = new URLSearchParams(location.search).get("tool");
+  if (tool === "onetrust") {
+    window.OneTrust = {
+      IsAlertBoxClosed: () => false,
+      RejectAll: () => calls.push("OneTrust.RejectAll"),
+      AllowAll: () => calls.push("OneTrust.AllowAll"),
+    };
+  } else if (tool === "cookiebot") {
+    window.Cookiebot = {
+      hasResponse: false,
+      submitCustomConsent: (...choices) => calls.push(`Cookiebot ${choices}`),
+      submitConsent: () => calls.push("Cookiebot.submitConsent"),
+    };
+  }
+
+  function banner(id) {
+    const div = document.createElement("div");
+    div.id = id;
+    for (const label of ["Accept all", "Settings", "Reject all"]) {
+      const button = document.createElement("button");
+      button.textContent = label;
+      button.onclick = () => calls.push(label);
+      div.append(button);
+    }
+    document.body.append(div);
+  }
+
+  addEventListener("DOMContentLoaded", () => {
+    if (tool === "generic") {
+      banner("cookie-consent");
+    } else if (tool === "late") {
+      setTimeout(() => banner("gdpr-banner"), 1500);
+    } else if (tool === "none") {
+      // Buttons that reject something else, outside any banner.
+      const form = document.createElement("div");
+      form.id = "invitation";
+      for (const label of ["Decline", "Reject all"]) {
+        const button = document.createElement("button");
+        button.textContent = label;
+        button.onclick = () => calls.push(label);
+        form.append(button);
+      }
+      document.body.append(form);
+    }
+  });
+  // Reported under a name of its own, because several of these pages are open.
+  setTimeout(() => fetch("https://report.example/", {
+    method: "POST", mode: "no-cors",
+    body: JSON.stringify({page: `${location.host}${location.pathname}?${tool}`,
+                          data: {tool, calls}}),
+  }), 4000);
+</script>
+<body>

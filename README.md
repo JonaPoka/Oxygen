@@ -34,10 +34,14 @@ interface and privacy controls.
 Oxygen is in **alpha** and supports 64-bit Windows 10 and 11. It is not yet
 recommended as a primary browser.
 
-Ad blocking, tracker blocking and tracking-link removal are built in and on by
-default. Fingerprinting protection, which includes giving a site a new identity,
+Ad blocking (including ads in YouTube videos), tracker blocking and
+tracking-link removal are built in and on by default. Fingerprinting protection, which includes giving a site a new identity,
 is optional, off by default and still experimental: commercial fingerprinting
 services can recognize the browser despite it.
+
+[Atoms](docs/atoms.md) add features to the browser. Oxygen's first one rejects
+cookie banners for you. You can write and install your own; each one is signed,
+allowed by you and checked on every start.
 
 ## Download
 
@@ -57,6 +61,7 @@ differences from Chrome are important to know about:
 ## Documentation
 
 - [Building Oxygen](docs/building.md): requirements, build steps and packaging
+- [Oxygen Atoms](docs/atoms.md): using, writing and signing Atoms
 - [Patch series](patches/README.md): how Oxygen's changes to Chromium are organized
 
 ## Contributing

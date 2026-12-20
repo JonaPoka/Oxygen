@@ -166,3 +166,13 @@ It presses the button through DevTools and only uses a page of its own.
 Presses the button in the toolbar several times, through UI Automation, so it needs
 neither the mouse nor the focus. The menu has to open and close every time, list what
 was blocked on the page, and show the new site after the tab went to another one.
+
+**YouTube and Atoms** (`atom_checks.py`): a stand-in YouTube page schedules ads in
+its page data, in API answers read with `fetch().json()` and with `JSON.parse()`,
+and in feed items. With "Block ads" on, all of them are gone while the video data
+stays, data that doesn't come from YouTube is left alone, and the replaced
+functions still look built in. With ad blocking off, or paused for youtube.com,
+the ads stay. Cookie banners of OneTrust, Cookiebot, a plain banner and one that
+appears late are rejected by "Reject cookie banners"; a "Decline" button outside
+any banner is never clicked, and nothing happens with the Atom switched off.
+

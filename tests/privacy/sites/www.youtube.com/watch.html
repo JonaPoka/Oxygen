@@ -1,0 +1,51 @@
+<!doctype html>
+<!-- A stand-in for a YouTube page: its data schedules ads in every way that
+     YouTube uses, and the page reports what is left of them. -->
+<meta charset="utf-8">
+<title>YouTube</title>
+<script src="/report.js"></script>
+<script>
+  var ytInitialPlayerResponse = {
+    responseContext: {}, videoDetails: {videoId: "abc"},
+    adPlacements: [{adPlacementRenderer: {}}], playerAds: [{}], adSlots: [{}],
+  };
+  var ytInitialData = {responseContext: {}, contents: {richGridRenderer: {contents: [
+    {richItemRenderer: {content: {adSlotRenderer: {}}}},
+    {richItemRenderer: {content: {videoRenderer: {videoId: "a"}}}},
+    {richSectionRenderer: {content: {statementBannerRenderer: {}}}},
+    {searchPyvRenderer: {}},
+    {richItemRenderer: {content: {videoRenderer: {videoId: "b"}}}},
+  ]}}};
+</script>
+<div id="masthead-ad">Ad</div>
+<ytd-ad-slot-renderer>Ad</ytd-ad-slot-renderer>
+<ytd-rich-item-renderer id="video">A video</ytd-rich-item-renderer>
+<script>
+  async function run() {
+    const player = JSON.stringify({
+      responseContext: {}, playabilityStatus: {status: "OK"},
+      adPlacements: [{}], playerAds: [{}],
+      // Ads can also be deeper inside.
+      playerResponse: {responseContext: {}, adPlacements: [{}]},
+    });
+    // The test server echoes what it gets, like YouTube's API answers.
+    const viaFetch = await (await fetch("/youtubei/v1/player", {method: "POST", body: player})).json();
+    const viaText = JSON.parse(await (await fetch("/youtubei/v1/next", {method: "POST", body: player})).text());
+    const display = id => getComputedStyle(document.querySelector(id)).display;
+    return {
+      initialPlayer: Object.keys(ytInitialPlayerResponse).sort(),
+      initialFeed: ytInitialData.contents.richGridRenderer.contents.map(
+          item => JSON.stringify(item)),
+      fetched: Object.keys(viaFetch).sort(),
+      fetchedInner: Object.keys(viaFetch.playerResponse || {}).sort(),
+      parsed: Object.keys(viaText).sort(),
+      // Data that doesn't come from YouTube's servers is left alone.
+      unrelated: JSON.parse('{"list": [{"adSlotRenderer": 1}]}'),
+      hidden: {masthead: display("#masthead-ad"),
+               slot: display("ytd-ad-slot-renderer"), video: display("#video")},
+      looksNative: [JSON.parse.toString(), Response.prototype.json.toString(),
+                    Function.prototype.toString.toString(), JSON.parse.name],
+    };
+  }
+  run().catch(error => ({error: String(error.stack)})).then(report);
+</script>

@@ -34,6 +34,7 @@ import blocking_checks  # noqa: E402, F401  Importing registers the checks.
 import fingerprinting_checks  # noqa: E402, F401
 import identity_checks  # noqa: E402, F401
 import language_checks  # noqa: E402, F401
+import atom_checks  # noqa: E402, F401
 import level_checks  # noqa: E402, F401
 import link_checks  # noqa: E402, F401
 from browser import (ALL_OFF, DEFAULT_BROWSER, Browser,  # noqa: E402
@@ -68,7 +69,7 @@ def execute(browser_path: Path, certificate: Certificate, run: Run,
     logs = {}
     try:
         write_profile(profile, switches, run.exempt_sites, run.settings,
-                      run.notification_sites, run.languages)
+                      run.notification_sites, run.languages, run.disabled_atoms)
         for session in sessions:
             server.clear()
             browser = Browser(browser_path, profile, [start_url], flags=(

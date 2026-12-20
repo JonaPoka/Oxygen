@@ -12,3 +12,4 @@ features/oxygen-privacy-menu.patch
 privacy/oxygen-content-blocking.patch
 privacy/oxygen-fingerprinting-protection.patch
 privacy/oxygen-chrome-identity.patch
+features/oxygen-atoms.patch

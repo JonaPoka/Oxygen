@@ -44,13 +44,15 @@ def write_profile(user_data_dir: Path, switches: dict[str, bool] | None,
                   exempt_sites: Iterable[str] = (),
                   settings: dict[str, Any] | None = None,
                   notification_sites: Iterable[str] = (),
-                  languages: Iterable[str] = ()) -> None:
+                  languages: Iterable[str] = (),
+                  disabled_atoms: Iterable[str] = ()) -> None:
     """Creates a profile that has finished onboarding.
 
     `switches` None leaves every Oxygen setting at its default, as in a new profile.
     `settings` go below oxygen.privacy, next to the switches; nested dictionaries
     stand for dotted names. `notification_sites` may show notifications. `languages`
-    are those that the user prefers pages to be in.
+    are those that the user prefers pages to be in. `disabled_atoms` are Oxygen Atoms
+    that the user switched off.
     """
     default = user_data_dir / "Default"
     default.mkdir(parents=True)
@@ -58,6 +60,8 @@ def write_profile(user_data_dir: Path, switches: dict[str, bool] | None,
     if switches is not None:
         prefs["oxygen"] = {"privacy": {**switches, **(settings or {}),
                                        "exempt_sites": list(exempt_sites)}}
+    if disabled_atoms := list(disabled_atoms):
+        prefs.setdefault("oxygen", {})["atoms"] = {"disabled": disabled_atoms}
     if languages := ",".join(languages):
         prefs["intl"] = {"selected_languages": languages, "accept_languages": languages}
     if notification_sites:

@@ -1,0 +1,4669 @@
+--- a/chrome/common/renderer_configuration.mojom
++++ b/chrome/common/renderer_configuration.mojom
+@@ -82,6 +82,53 @@
+       => (ResumeBlockedRequestsTrigger resume_trigger);
+ };
+ 
++// Where the code of an Oxygen Atom runs. See chrome/browser/oxygen/atoms.
++enum AtomWorld {
++  // With the page's own scripts, which can see what it does.
++  kMain,
++  // In a world of its own that shares only the DOM with the page.
++  kIsolated,
++};
++
++enum AtomRunAt {
++  // Before any script of the page.
++  kDocumentStart,
++  // Once the document is parsed.
++  kDocumentEnd,
++  // After the load event, or soon after document end.
++  kDocumentIdle,
++};
++
++// Code of an Atom for the pages of some sites. Sites are host names, which also
++// match their subdomains; "*" matches every http(s) site.
++struct AtomScript {
++  array<string> sites;
++  AtomWorld world;
++  AtomRunAt run_at;
++  // Also in frames, not only in the top-level document.
++  bool all_frames;
++  string code;
++  // Shown in DevTools and error messages.
++  string name;
++};
++
++struct AtomStyle {
++  array<string> sites;
++  bool all_frames;
++  string css;
++};
++
++// An Atom that the browser has verified and the user allows.
++struct ActiveAtom {
++  string id;
++  string name;
++  array<AtomScript> scripts;
++  array<AtomStyle> styles;
++  // Registrable domains where the Atom must not run, because the user paused
++  // protections there.
++  array<string> paused_sites;
++};
++
+ interface ChromeOSListener {
+   // Call when the merge session process (cookie reconstruction from
+   // OAuth2 refresh token in ChromeOS login) is complete. All XHR's
+@@ -114,4 +161,7 @@
+   // Update the renderer configuration with settings that won't
+   // change after being set.
+   SetConfigurationOnProcessLockUpdate(StaticParams params);
++
++  // Replaces the Oxygen Atoms that run in the pages of this process.
++  SetOxygenAtoms(array<ActiveAtom> atoms);
+ };
+--- a/chrome/renderer/chrome_render_thread_observer.h
++++ b/chrome/renderer/chrome_render_thread_observer.h
+@@ -137,6 +137,8 @@
+       mojo::PendingRemote<chrome::mojom::BoundSessionRequestThrottledHandler>
+           bound_session_request_throttled_handler) override;
+   void SetConfiguration(chrome::mojom::DynamicParamsPtr params) override;
++  void SetOxygenAtoms(
++      std::vector<chrome::mojom::ActiveAtomPtr> atoms) override;
+   void SetConfigurationOnProcessLockUpdate(
+       chrome::mojom::StaticParamsPtr params) override;
+   void OnRendererConfigurationAssociatedRequest(
+--- a/chrome/renderer/chrome_render_thread_observer.cc
++++ b/chrome/renderer/chrome_render_thread_observer.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/renderer/chrome_render_thread_observer.h"
++
++#include "chrome/renderer/oxygen/atom_injector.h"
+ 
+ #include <stddef.h>
+ 
+@@ -225,6 +227,11 @@
+   dynamic_params_ = std::move(params);
+ }
+ 
++void ChromeRenderThreadObserver::SetOxygenAtoms(
++    std::vector<chrome::mojom::ActiveAtomPtr> atoms) {
++  oxygen::atoms::AtomInjector::Get().SetAtoms(std::move(atoms));
++}
++
+ void ChromeRenderThreadObserver::SetConfigurationOnProcessLockUpdate(
+     chrome::mojom::StaticParamsPtr params) {
+   // Ensure static renderer configuration parameters are set once.
+--- a/chrome/renderer/chrome_content_renderer_client.cc
++++ b/chrome/renderer/chrome_content_renderer_client.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/renderer/chrome_content_renderer_client.h"
++
++#include "chrome/renderer/oxygen/atom_injector.h"
+ 
+ #include <functional>
+ #include <memory>
+@@ -1509,6 +1511,12 @@
+ 
+ void ChromeContentRendererClient::RunScriptsAtDocumentStart(
+     content::RenderFrame* render_frame) {
++  // Atoms run first, so that a page script that an Atom changes can't run
++  // before it. They may remove the frame.
++  if (!oxygen::atoms::AtomInjector::Get().Run(
++          *render_frame, chrome::mojom::AtomRunAt::kDocumentStart)) {
++    return;
++  }
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   extensions::ExtensionsRendererClient::Get()->RunScriptsAtDocumentStart(
+       render_frame);
+@@ -1518,6 +1526,12 @@
+ 
+ void ChromeContentRendererClient::RunScriptsAtDocumentEnd(
+     content::RenderFrame* render_frame) {
++  // Atoms run first, so that a page script that an Atom changes can't run
++  // before it. They may remove the frame.
++  if (!oxygen::atoms::AtomInjector::Get().Run(
++          *render_frame, chrome::mojom::AtomRunAt::kDocumentEnd)) {
++    return;
++  }
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   extensions::ExtensionsRendererClient::Get()->RunScriptsAtDocumentEnd(
+       render_frame);
+@@ -1527,6 +1541,12 @@
+ 
+ void ChromeContentRendererClient::RunScriptsAtDocumentIdle(
+     content::RenderFrame* render_frame) {
++  // Atoms run first, so that a page script that an Atom changes can't run
++  // before it. They may remove the frame.
++  if (!oxygen::atoms::AtomInjector::Get().Run(
++          *render_frame, chrome::mojom::AtomRunAt::kDocumentIdle)) {
++    return;
++  }
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   extensions::ExtensionsRendererClient::Get()->RunScriptsAtDocumentIdle(
+       render_frame);
+--- a/chrome/renderer/BUILD.gn
++++ b/chrome/renderer/BUILD.gn
+@@ -75,6 +75,8 @@
+     "chrome_render_frame_observer.cc",
+     "chrome_render_frame_observer.h",
+     "chrome_render_thread_observer.cc",
++    "oxygen/atom_injector.cc",
++    "oxygen/atom_injector.h",
+     "chrome_render_thread_observer.h",
+     "custom_menu_commands.h",
+     "google_accounts_private_api_extension.cc",
+--- a/chrome/browser/profiles/renderer_updater.h
++++ b/chrome/browser/profiles/renderer_updater.h
+@@ -81,6 +81,10 @@
+   // Update all renderers due to a configuration change.
+   void UpdateAllRenderers();
+ 
++  // Sends the Oxygen Atoms that are active now to every renderer.
++  void UpdateAtoms();
++  std::vector<chrome::mojom::ActiveAtomPtr> GetActiveAtoms() const;
++
+ #if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
+   // Creates bound session throttler parameters that are subset of the dynamic
+   // renderer parameters.
+@@ -113,6 +117,7 @@
+ #endif
+ 
+   PrefChangeRegistrar pref_change_registrar_;
++  base::CallbackListSubscription atoms_subscription_;
+ 
+   // Prefs that we sync to the renderers.
+   BooleanPrefMember force_google_safesearch_;
+--- a/chrome/browser/profiles/renderer_updater.cc
++++ b/chrome/browser/profiles/renderer_updater.cc
+@@ -3,6 +3,9 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/profiles/renderer_updater.h"
++
++#include "chrome/browser/oxygen/atoms/atom_service.h"
++#include "chrome/browser/oxygen/atoms/atom_service_factory.h"
+ 
+ #include <utility>
+ #include <vector>
+@@ -83,6 +86,11 @@
+                                pref_service);
+   allowed_domains_for_apps_.Init(prefs::kAllowedDomainsForApps, pref_service);
+ 
++  atoms_subscription_ =
++      oxygen::atoms::AtomServiceFactory::GetForProfile(original_profile_)
++          ->AddObserver(base::BindRepeating(&RendererUpdater::UpdateAtoms,
++                                            base::Unretained(this)));
++
+   pref_change_registrar_.Init(pref_service);
+   pref_change_registrar_.Add(
+       policy::policy_prefs::kForceGoogleSafeSearch,
+@@ -168,6 +176,24 @@
+       std::move(bound_session_request_throttled_handler));
+ 
+   renderer_configuration->SetConfiguration(CreateRendererDynamicParams());
++  renderer_configuration->SetOxygenAtoms(GetActiveAtoms());
++}
++
++std::vector<chrome::mojom::ActiveAtomPtr> RendererUpdater::GetActiveAtoms()
++    const {
++  return oxygen::atoms::AtomServiceFactory::GetForProfile(original_profile_)
++      ->GetActiveAtoms(is_off_the_record_);
++}
++
++void RendererUpdater::UpdateAtoms() {
++  const std::vector<chrome::mojom::ActiveAtomPtr> atoms = GetActiveAtoms();
++  for (auto& [host, renderer_configuration] : GetRendererConfigurations()) {
++    std::vector<chrome::mojom::ActiveAtomPtr> copy;
++    for (const auto& atom : atoms) {
++      copy.push_back(atom.Clone());
++    }
++    renderer_configuration->SetOxygenAtoms(std::move(copy));
++  }
+ }
+ 
+ RendererUpdater::RendererConfigurations
+--- a/chrome/browser/profiles/renderer_updater_factory.cc
++++ b/chrome/browser/profiles/renderer_updater_factory.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/profiles/renderer_updater_factory.h"
+ 
++#include "chrome/browser/oxygen/atoms/atom_service_factory.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/renderer_updater.h"
+@@ -26,6 +27,7 @@
+               .WithAshInternals(ProfileSelection::kOwnInstance)
+               .Build()) {
+   DependsOn(IdentityManagerFactory::GetInstance());
++  DependsOn(oxygen::atoms::AtomServiceFactory::GetInstance());
+   DependsOn(HostContentSettingsMapFactory::GetInstance());
+ #if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
+   DependsOn(BoundSessionCookieRefreshServiceFactory::GetInstance());
+--- a/chrome/browser/profiles/BUILD.gn
++++ b/chrome/browser/profiles/BUILD.gn
+@@ -383,6 +383,7 @@
+     "//chrome/browser:global_features",
+     "//chrome/browser/content_settings",
+     "//chrome/browser/content_settings:content_settings_factory",
++    "//chrome/browser/oxygen/atoms",
+     "//chrome/browser/signin",
+     "//chrome/common:constants",
+     "//chrome/common/request_header_integrity:buildflags",
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -63,6 +63,7 @@
+ #include "chrome/browser/permissions/quiet_notification_permission_ui_state.h"
+ #include "chrome/browser/platform_experience/prefs.h"
+ #include "chrome/browser/prefs/chrome_pref_service_factory.h"
++#include "chrome/browser/oxygen/atoms/atom_prefs.h"
+ #include "chrome/browser/oxygen/privacy/oxygen_privacy_prefs.h"
+ #include "chrome/browser/prefs/incognito_mode_prefs.h"
+ #include "chrome/browser/prefs/session_startup_pref.h"
+@@ -2109,6 +2110,7 @@
+   // User prefs. Please keep this list alphabetized.
+   AccessibilityLabelsService::RegisterProfilePrefs(registry);
+   oxygen::privacy::RegisterProfilePrefs(registry);
++  oxygen::atoms::RegisterProfilePrefs(registry);
+   registry->RegisterBooleanPref(prefs::kRendererAccessibilityEnabled, true);
+   AccessibilityUIMessageHandler::RegisterProfilePrefs(registry);
+ #if !BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_DESKTOP_ANDROID)  // nocheck
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1159,6 +1159,7 @@
+     "//chrome/browser/notifications/scheduler/public",
+     "//chrome/browser/omnibox",
+     "//chrome/browser/optimization_guide",
++    "//chrome/browser/oxygen/atoms",
+     "//chrome/browser/oxygen/privacy/fingerprinting",
+     "//chrome/browser/oxygen/privacy/network",
+     "//chrome/browser/page_info",
+--- /dev/null
++++ b/chrome/renderer/oxygen/atom_injector.h
+@@ -0,0 +1,55 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_RENDERER_OXYGEN_ATOM_INJECTOR_H_
++#define CHROME_RENDERER_OXYGEN_ATOM_INJECTOR_H_
++
++#include <map>
++#include <string>
++#include <vector>
++
++#include "base/no_destructor.h"
++#include "chrome/common/renderer_configuration.mojom.h"
++
++namespace content {
++class RenderFrame;
++}
++
++namespace oxygen::atoms {
++
++// Runs the code of Oxygen Atoms in the pages of this renderer process. The
++// browser decides which Atoms are active and sends only those; this class only
++// decides where and when their parts run. See chrome/browser/oxygen/atoms.
++class AtomInjector {
++ public:
++  static AtomInjector& Get();
++
++  AtomInjector(const AtomInjector&) = delete;
++  AtomInjector& operator=(const AtomInjector&) = delete;
++
++  // Takes effect from the next document on.
++  void SetAtoms(std::vector<chrome::mojom::ActiveAtomPtr> atoms);
++
++  // Called by ChromeContentRendererClient at each stage of a document. Returns
++  // false if a script removed the frame, which is then gone.
++  [[nodiscard]] bool Run(content::RenderFrame& render_frame,
++                         chrome::mojom::AtomRunAt run_at);
++
++ private:
++  friend base::NoDestructor<AtomInjector>;
++
++  AtomInjector();
++  ~AtomInjector();
++
++  // Each Atom gets an isolated world of its own, so that Atoms can't see each
++  // other's variables.
++  int GetWorldId(const chrome::mojom::ActiveAtom& atom);
++
++  std::vector<chrome::mojom::ActiveAtomPtr> atoms_;
++  std::map<std::string, int> world_ids_;
++};
++
++}  // namespace oxygen::atoms
++
++#endif  // CHROME_RENDERER_OXYGEN_ATOM_INJECTOR_H_
+--- /dev/null
++++ b/chrome/renderer/oxygen/atom_injector.cc
+@@ -0,0 +1,143 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/renderer/oxygen/atom_injector.h"
++
++#include <string_view>
++#include <utility>
++
++#include <algorithm>
++#include "base/no_destructor.h"
++#include "base/strings/strcat.h"
++#include "content/public/renderer/render_frame.h"
++#include "content/public/renderer/render_frame_observer.h"
++#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
++#include "third_party/blink/public/platform/web_isolated_world_info.h"
++#include "third_party/blink/public/platform/web_security_origin.h"
++#include "third_party/blink/public/platform/web_string.h"
++#include "third_party/blink/public/platform/web_url.h"
++#include "third_party/blink/public/web/web_document.h"
++#include "third_party/blink/public/web/web_local_frame.h"
++#include "third_party/blink/public/web/web_script_source.h"
++#include "url/gurl.h"
++
++namespace oxygen::atoms {
++
++namespace {
++
++// Far above the numbers that Chrome and extensions use, and below
++// blink's kEmbedderWorldIdLimit (1 << 29).
++constexpr int kFirstWorldId = (1 << 29) - (1 << 16);
++
++bool MatchesSite(const std::vector<std::string>& sites, std::string_view host) {
++  for (const std::string& site : sites) {
++    if (site == "*" || host == site ||
++        (host.size() > site.size() && host.ends_with(site) &&
++         host[host.size() - site.size() - 1] == '.')) {
++      return true;
++    }
++  }
++  return false;
++}
++
++// Tells whether the frame still exists after a script ran.
++class FrameTracker : public content::RenderFrameObserver {
++ public:
++  explicit FrameTracker(content::RenderFrame& render_frame)
++      : RenderFrameObserver(&render_frame) {}
++
++  bool is_gone() const { return is_gone_; }
++
++ private:
++  // content::RenderFrameObserver:
++  void OnDestruct() override { is_gone_ = true; }
++
++  bool is_gone_ = false;
++};
++
++}  // namespace
++
++// static
++AtomInjector& AtomInjector::Get() {
++  static base::NoDestructor<AtomInjector> instance;
++  return *instance;
++}
++
++AtomInjector::AtomInjector() = default;
++AtomInjector::~AtomInjector() = default;
++
++void AtomInjector::SetAtoms(std::vector<chrome::mojom::ActiveAtomPtr> atoms) {
++  atoms_ = std::move(atoms);
++}
++
++int AtomInjector::GetWorldId(const chrome::mojom::ActiveAtom& atom) {
++  const auto [it, is_new] = world_ids_.emplace(
++      atom.id, kFirstWorldId + static_cast<int>(world_ids_.size()));
++  if (is_new) {
++    blink::WebIsolatedWorldInfo info;
++    info.human_readable_name = blink::WebString::FromUtf8(atom.name);
++    info.stable_id = blink::WebString::FromUtf8("oxygen-atom:" + atom.id);
++    blink::SetIsolatedWorldInfo(it->second, info);
++  }
++  return it->second;
++}
++
++bool AtomInjector::Run(content::RenderFrame& render_frame,
++                       chrome::mojom::AtomRunAt run_at) {
++  if (atoms_.empty()) {
++    return true;
++  }
++  blink::WebLocalFrame* frame = render_frame.GetWebFrame();
++  const GURL url = frame->GetDocument().Url();
++  if (!url.SchemeIsHTTPOrHTTPS()) {
++    return true;
++  }
++  const bool is_top = render_frame.IsMainFrame();
++  const blink::WebSecurityOrigin top_origin =
++      frame->GetDocument().TopFrameOrigin();
++  const std::string top_site =
++      top_origin.IsNull() || top_origin.IsOpaque()
++          ? std::string()
++          : net::registry_controlled_domains::GetDomainAndRegistry(
++                top_origin.Host().Utf8(),
++                net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
++  const std::string host = url.GetHost();
++  FrameTracker tracker(render_frame);
++
++  for (const chrome::mojom::ActiveAtomPtr& atom : atoms_) {
++    if (!top_site.empty() && std::ranges::contains(atom->paused_sites, top_site)) {
++      continue;
++    }
++    if (run_at == chrome::mojom::AtomRunAt::kDocumentStart) {
++      for (const chrome::mojom::AtomStylePtr& style : atom->styles) {
++        if ((is_top || style->all_frames) && MatchesSite(style->sites, host)) {
++          frame->GetDocument().InsertStyleSheet(
++              blink::WebString::FromUtf8(style->css));
++        }
++      }
++    }
++    for (const chrome::mojom::AtomScriptPtr& script : atom->scripts) {
++      if (script->run_at != run_at || (!is_top && !script->all_frames) ||
++          !MatchesSite(script->sites, host)) {
++        continue;
++      }
++      const blink::WebScriptSource source(
++          blink::WebString::FromUtf8(script->code),
++          GURL(base::StrCat({"oxygen-atom://", atom->id, "/", script->name})));
++      if (script->world == chrome::mojom::AtomWorld::kMain) {
++        frame->ExecuteScript(source);
++      } else {
++        frame->ExecuteScriptInIsolatedWorld(
++            GetWorldId(*atom), source, blink::BackForwardCacheAware::kAllow);
++      }
++      // A script may have removed the frame.
++      if (tracker.is_gone()) {
++        return false;
++      }
++    }
++  }
++  return true;
++}
++
++}  // namespace oxygen::atoms
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/BUILD.gn
+@@ -0,0 +1,99 @@
++# Copyright 2026 The Oxygen Browser Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++import("//testing/test.gni")
++
++builtin_atom_files = [
++  "builtin/reject_cookies/atom.json",
++  "builtin/reject_cookies/reject.js",
++  "builtin/youtube_ads/atom.json",
++  "builtin/youtube_ads/page.css",
++  "builtin/youtube_ads/page.js",
++]
++
++# The Atoms that come with Oxygen, compiled into the browser with their hashes.
++action("builtin_atoms_data") {
++  script = "generate_builtin_atoms.py"
++  sources = builtin_atom_files
++  outputs = [ "$target_gen_dir/builtin_atoms_data.cc" ]
++  args = [
++           "--root",
++           rebase_path("builtin", root_build_dir),
++           "--out",
++           rebase_path(outputs[0], root_build_dir),
++         ] + rebase_path(builtin_atom_files, root_build_dir)
++}
++
++# Everything that doesn't need a profile, so that it can be tested quickly.
++source_set("core") {
++  sources = [
++    "atom_approvals.cc",
++    "atom_approvals.h",
++    "atom_files.cc",
++    "atom_files.h",
++    "atom_manifest.cc",
++    "atom_manifest.h",
++    "atom_package.cc",
++    "atom_package.h",
++    "atom_prefs.cc",
++    "atom_prefs.h",
++    "atom_service.cc",
++    "atom_service.h",
++    "builtin_atoms.cc",
++    "builtin_atoms.h",
++  ]
++  public_deps = [
++    "//base",
++    "//chrome/common:mojo_bindings",
++    "//components/keyed_service/core",
++    "//components/prefs",
++  ]
++  deps = [
++    "//chrome/browser/oxygen/privacy",
++    "//components/pref_registry",
++    "//crypto",
++    "//third_party/boringssl",
++  ]
++  if (is_win) {
++    libs = [ "crypt32.lib" ]
++  }
++}
++
++source_set("atoms") {
++  sources = [
++    "atom_service_factory.cc",
++    "atom_service_factory.h",
++    "$target_gen_dir/builtin_atoms_data.cc",
++  ]
++  public_deps = [ ":core" ]
++  deps = [
++    ":builtin_atoms_data",
++    "//chrome/browser/profiles:profile",
++    "//components/keyed_service/content",
++    "//content/public/browser",
++  ]
++}
++
++# Not part of unit_tests, so it builds in minutes.
++test("oxygen_atoms_unittests") {
++  sources = [
++    "atom_approvals_unittest.cc",
++    "atom_manifest_unittest.cc",
++    "atom_package_unittest.cc",
++  ]
++  deps = [
++    ":core",
++    "//base",
++    "//base/test:run_all_unittests",
++    "//base/test:test_support",
++    "//chrome/browser/oxygen/privacy",
++    "//components/pref_registry",
++    "//components/prefs:test_support",
++    "//components/sync_preferences:test_support",
++    "//crypto",
++    "//url",
++    "//testing/gtest",
++    "//third_party/boringssl",
++  ]
++}
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_manifest.h
+@@ -0,0 +1,83 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_ATOMS_ATOM_MANIFEST_H_
++#define CHROME_BROWSER_OXYGEN_ATOMS_ATOM_MANIFEST_H_
++
++#include <set>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "base/types/expected.h"
++
++namespace oxygen::atoms {
++
++// What an Oxygen Atom is made of, from its atom.json. docs/atoms.md in the Oxygen
++// repository describes the format.
++
++enum class World { kMain, kIsolated };
++enum class RunAt { kDocumentStart, kDocumentEnd, kDocumentIdle };
++
++// A protection of the Oxygen menu that an official Atom belongs to. The Atom runs
++// only while the protection is on, and not on sites where the user paused it.
++enum class Protection { kNone, kAdBlocking };
++
++struct ScriptEntry {
++  std::string file;
++  std::vector<std::string> sites;
++  World world = World::kIsolated;
++  RunAt run_at = RunAt::kDocumentIdle;
++  bool all_frames = false;
++};
++
++struct StyleEntry {
++  std::string file;
++  std::vector<std::string> sites;
++  bool all_frames = false;
++};
++
++struct AtomManifest {
++  AtomManifest();
++  AtomManifest(const AtomManifest&);
++  AtomManifest& operator=(const AtomManifest&);
++  ~AtomManifest();
++
++  // The files that the manifest names.
++  std::set<std::string> GetFiles() const;
++  // Whether some part runs on every site.
++  bool RunsOnAllSites() const;
++  // Whether some script runs with the page's own scripts.
++  bool UsesMainWorld() const;
++
++  std::string id;
++  std::string name;
++  std::string version;
++  std::string description;
++  std::vector<ScriptEntry> scripts;
++  std::vector<StyleEntry> styles;
++  Protection protection = Protection::kNone;
++  // Part of a feature of the browser, such as YouTube ad blocking in "Block
++  // ads", and not listed as an Atom.
++  bool hidden = false;
++};
++
++// Official Atoms come with Oxygen and may use more of the browser.
++enum class Trust { kOfficial, kThirdParty };
++
++inline constexpr char kManifestFile[] = "atom.json";
++
++// Returns the manifest, or what is wrong with it. Unknown keys are errors, so
++// that an Atom never seems to have a capability that this browser lacks.
++base::expected<AtomManifest, std::string> ParseManifest(std::string_view json,
++                                                        Trust trust);
++
++// "example.com" also stands for its subdomains, and "*" for every site.
++bool IsValidSite(std::string_view site);
++// Relative paths of letters, digits, "-" and "_", ending in .js or .css.
++bool IsValidFilePath(std::string_view path);
++
++}  // namespace oxygen::atoms
++
++#endif  // CHROME_BROWSER_OXYGEN_ATOMS_ATOM_MANIFEST_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_manifest.cc
+@@ -0,0 +1,336 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/atoms/atom_manifest.h"
++
++#include <algorithm>
++#include <optional>
++
++#include "base/json/json_reader.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
++#include "base/types/expected_macros.h"
++#include "base/values.h"
++
++namespace oxygen::atoms {
++
++namespace {
++
++constexpr size_t kMaxEntries = 20;
++constexpr size_t kMaxSitesPerEntry = 50;
++constexpr size_t kMaxNameLength = 64;
++constexpr size_t kMaxDescriptionLength = 300;
++
++bool IsLowerAlnum(char c) {
++  return base::IsAsciiLower(c) || base::IsAsciiDigit(c);
++}
++
++bool IsValidId(std::string_view id) {
++  return id.size() >= 3 && id.size() <= 64 && IsLowerAlnum(id.front()) &&
++         IsLowerAlnum(id.back()) &&
++         std::ranges::all_of(id, [](char c) { return IsLowerAlnum(c) || c == '-'; });
++}
++
++bool IsValidVersion(std::string_view version) {
++  const std::vector<std::string_view> parts = base::SplitStringPiece(
++      version, ".", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
++  if (parts.empty() || parts.size() > 4) {
++    return false;
++  }
++  return std::ranges::all_of(parts, [](std::string_view part) {
++    unsigned number;
++    return !part.empty() && part.size() <= 5 &&
++           std::ranges::all_of(part, base::IsAsciiDigit<char>) &&
++           base::StringToUint(part, &number);
++  });
++}
++
++bool IsValidText(std::string_view text, size_t max_length) {
++  return text.size() <= max_length && base::IsStringUTF8(text) &&
++         std::ranges::none_of(text, [](char c) {
++           return static_cast<unsigned char>(c) < 0x20;
++         });
++}
++
++// Reads the keys of a dictionary, and fails on any other.
++class Reader {
++ public:
++  Reader(const base::DictValue& dict, std::string where)
++      : dict_(dict), where_(std::move(where)) {}
++
++  const base::Value* Take(std::string_view key) {
++    taken_.emplace_back(key);
++    return dict_.Find(key);
++  }
++
++  std::optional<std::string> Error() const {
++    for (const auto [key, value] : dict_) {
++      if (!std::ranges::contains(taken_, key)) {
++        return base::StrCat({where_, ": unknown key \"", key, "\""});
++      }
++    }
++    return std::nullopt;
++  }
++
++ private:
++  const base::DictValue& dict_;
++  const std::string where_;
++  std::vector<std::string> taken_;
++};
++
++base::expected<std::vector<std::string>, std::string> ReadSites(
++    const base::Value* value,
++    const std::string& where) {
++  if (!value || !value->is_list() || value->GetList().empty() ||
++      value->GetList().size() > kMaxSitesPerEntry) {
++    return base::unexpected(where + ": \"sites\" must be a list of 1 to 50 sites");
++  }
++  std::vector<std::string> sites;
++  for (const base::Value& site : value->GetList()) {
++    if (!site.is_string() || !IsValidSite(site.GetString())) {
++      return base::unexpected(base::StrCat(
++          {where, ": not a site: ", site.is_string() ? site.GetString() : "?"}));
++    }
++    sites.push_back(site.GetString());
++  }
++  return sites;
++}
++
++base::expected<std::string, std::string> ReadFile(const base::Value* value,
++                                                  std::string_view extension,
++                                                  const std::string& where) {
++  if (!value || !value->is_string() || !IsValidFilePath(value->GetString()) ||
++      !value->GetString().ends_with(extension)) {
++    return base::unexpected(
++        base::StrCat({where, ": \"file\" must be a ", extension, " file"}));
++  }
++  return base::ok(value->GetString());
++}
++
++std::optional<bool> ReadBool(const base::Value* value) {
++  if (!value) {
++    return false;
++  }
++  return value->is_bool() ? std::optional(value->GetBool()) : std::nullopt;
++}
++
++}  // namespace
++
++AtomManifest::AtomManifest() = default;
++AtomManifest::AtomManifest(const AtomManifest&) = default;
++AtomManifest& AtomManifest::operator=(const AtomManifest&) = default;
++AtomManifest::~AtomManifest() = default;
++
++std::set<std::string> AtomManifest::GetFiles() const {
++  std::set<std::string> files;
++  for (const ScriptEntry& script : scripts) {
++    files.insert(script.file);
++  }
++  for (const StyleEntry& style : styles) {
++    files.insert(style.file);
++  }
++  return files;
++}
++
++bool AtomManifest::RunsOnAllSites() const {
++  const auto has_all = [](const std::vector<std::string>& sites) {
++    return std::ranges::contains(sites, "*");
++  };
++  return std::ranges::any_of(scripts, has_all, &ScriptEntry::sites) ||
++         std::ranges::any_of(styles, has_all, &StyleEntry::sites);
++}
++
++bool AtomManifest::UsesMainWorld() const {
++  return std::ranges::any_of(scripts, [](const ScriptEntry& script) {
++    return script.world == World::kMain;
++  });
++}
++
++bool IsValidSite(std::string_view site) {
++  if (site == "*") {
++    return true;
++  }
++  if (site.empty() || site.size() > 253 || !site.contains('.')) {
++    return false;
++  }
++  for (std::string_view label : base::SplitStringPiece(
++           site, ".", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL)) {
++    if (label.empty() || label.size() > 63 || label.front() == '-' ||
++        label.back() == '-' ||
++        !std::ranges::all_of(label, [](char c) {
++          return IsLowerAlnum(c) || c == '-';
++        })) {
++      return false;
++    }
++  }
++  return true;
++}
++
++bool IsValidFilePath(std::string_view path) {
++  if (path.size() > 128 || !(path.ends_with(".js") || path.ends_with(".css"))) {
++    return false;
++  }
++  const std::string_view stem = path.substr(0, path.rfind('.'));
++  if (stem.empty()) {
++    return false;
++  }
++  for (std::string_view part : base::SplitStringPiece(
++           stem, "/", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL)) {
++    if (part.empty() || !std::ranges::all_of(part, [](char c) {
++          return base::IsAsciiAlphaNumeric(c) || c == '-' || c == '_';
++        })) {
++      return false;
++    }
++  }
++  return true;
++}
++
++base::expected<AtomManifest, std::string> ParseManifest(std::string_view json,
++                                                        Trust trust) {
++  std::optional<base::Value> root = base::JSONReader::Read(
++      json, base::JSON_PARSE_RFC, /*max_depth=*/8);
++  if (!root || !root->is_dict()) {
++    return base::unexpected("atom.json is not a JSON object");
++  }
++  Reader reader(root->GetDict(), "atom.json");
++  AtomManifest manifest;
++
++  const base::Value* format = reader.Take("format");
++  if (!format || format->GetIfInt() != 1) {
++    return base::unexpected("atom.json: \"format\" must be 1");
++  }
++  const auto read_text = [&](std::string_view key, size_t max_length,
++                             bool required) -> std::optional<std::string> {
++    const base::Value* value = reader.Take(key);
++    if (!value) {
++      return required ? std::nullopt : std::optional<std::string>("");
++    }
++    if (!value->is_string() || !IsValidText(value->GetString(), max_length)) {
++      return std::nullopt;
++    }
++    return value->GetString();
++  };
++  const std::optional<std::string> id = read_text("id", 64, true);
++  if (!id || !IsValidId(*id)) {
++    return base::unexpected(
++        "atom.json: \"id\" must be 3 to 64 lowercase letters, digits and \"-\"");
++  }
++  const std::optional<std::string> name = read_text("name", kMaxNameLength, true);
++  if (!name || name->empty()) {
++    return base::unexpected("atom.json: \"name\" must be 1 to 64 characters");
++  }
++  const std::optional<std::string> version = read_text("version", 23, true);
++  if (!version || !IsValidVersion(*version)) {
++    return base::unexpected("atom.json: \"version\" must be like 1.0.2");
++  }
++  const std::optional<std::string> description =
++      read_text("description", kMaxDescriptionLength, false);
++  if (!description) {
++    return base::unexpected("atom.json: \"description\" is too long");
++  }
++  manifest.id = *id;
++  manifest.name = *name;
++  manifest.version = *version;
++  manifest.description = *description;
++
++  if (const base::Value* protection = reader.Take("protection")) {
++    if (trust != Trust::kOfficial) {
++      return base::unexpected(
++          "atom.json: only Atoms that come with Oxygen have a \"protection\"");
++    }
++    if (!protection->is_string() || protection->GetString() != "ad_blocking") {
++      return base::unexpected("atom.json: unknown \"protection\"");
++    }
++    manifest.protection = Protection::kAdBlocking;
++  }
++  if (const base::Value* hidden = reader.Take("hidden")) {
++    if (trust != Trust::kOfficial || !hidden->is_bool()) {
++      return base::unexpected(
++          "atom.json: only Atoms that come with Oxygen can be \"hidden\"");
++    }
++    manifest.hidden = hidden->GetBool();
++  }
++
++  const auto read_list = [&](std::string_view key) -> const base::ListValue* {
++    const base::Value* value = reader.Take(key);
++    return value && value->is_list() ? &value->GetList() : nullptr;
++  };
++  if (const base::ListValue* scripts = read_list("scripts")) {
++    for (const base::Value& value : *scripts) {
++      const std::string where =
++          base::StrCat({"scripts[", base::NumberToString(manifest.scripts.size()), "]"});
++      if (!value.is_dict() || manifest.scripts.size() == kMaxEntries) {
++        return base::unexpected(where + ": must be an object, at most 20");
++      }
++      Reader entry(value.GetDict(), where);
++      ScriptEntry script;
++      ASSIGN_OR_RETURN(script.file, ReadFile(entry.Take("file"), ".js", where));
++      ASSIGN_OR_RETURN(script.sites, ReadSites(entry.Take("sites"), where));
++      if (const base::Value* world = entry.Take("world")) {
++        if (world->is_string() && world->GetString() == "main") {
++          script.world = World::kMain;
++        } else if (!world->is_string() || world->GetString() != "isolated") {
++          return base::unexpected(where + ": \"world\" is main or isolated");
++        }
++      }
++      if (const base::Value* run_at = entry.Take("run_at")) {
++        const std::string* value_text = run_at->GetIfString();
++        if (value_text && *value_text == "document_start") {
++          script.run_at = RunAt::kDocumentStart;
++        } else if (value_text && *value_text == "document_end") {
++          script.run_at = RunAt::kDocumentEnd;
++        } else if (!value_text || *value_text != "document_idle") {
++          return base::unexpected(
++              where + ": \"run_at\" is document_start, document_end or document_idle");
++        }
++      }
++      const std::optional<bool> all_frames = ReadBool(entry.Take("all_frames"));
++      if (!all_frames) {
++        return base::unexpected(where + ": \"all_frames\" is true or false");
++      }
++      script.all_frames = *all_frames;
++      if (std::optional<std::string> error = entry.Error()) {
++        return base::unexpected(*error);
++      }
++      manifest.scripts.push_back(std::move(script));
++    }
++  } else if (root->GetDict().contains("scripts")) {
++    return base::unexpected("atom.json: \"scripts\" must be a list");
++  }
++  if (const base::ListValue* styles = read_list("styles")) {
++    for (const base::Value& value : *styles) {
++      const std::string where =
++          base::StrCat({"styles[", base::NumberToString(manifest.styles.size()), "]"});
++      if (!value.is_dict() || manifest.styles.size() == kMaxEntries) {
++        return base::unexpected(where + ": must be an object, at most 20");
++      }
++      Reader entry(value.GetDict(), where);
++      StyleEntry style;
++      ASSIGN_OR_RETURN(style.file, ReadFile(entry.Take("file"), ".css", where));
++      ASSIGN_OR_RETURN(style.sites, ReadSites(entry.Take("sites"), where));
++      const std::optional<bool> all_frames = ReadBool(entry.Take("all_frames"));
++      if (!all_frames) {
++        return base::unexpected(where + ": \"all_frames\" is true or false");
++      }
++      style.all_frames = *all_frames;
++      if (std::optional<std::string> error = entry.Error()) {
++        return base::unexpected(*error);
++      }
++      manifest.styles.push_back(std::move(style));
++    }
++  } else if (root->GetDict().contains("styles")) {
++    return base::unexpected("atom.json: \"styles\" must be a list");
++  }
++  if (manifest.scripts.empty() && manifest.styles.empty()) {
++    return base::unexpected("atom.json: an Atom needs a script or a style");
++  }
++  if (std::optional<std::string> error = reader.Error()) {
++    return base::unexpected(*error);
++  }
++  return manifest;
++}
++
++}  // namespace oxygen::atoms
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_package.h
+@@ -0,0 +1,63 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_ATOMS_ATOM_PACKAGE_H_
++#define CHROME_BROWSER_OXYGEN_ATOMS_ATOM_PACKAGE_H_
++
++#include <stdint.h>
++
++#include <array>
++#include <map>
++#include <string>
++#include <string_view>
++
++#include "base/types/expected.h"
++
++namespace oxygen::atoms {
++
++using PublicKey = std::array<uint8_t, 32>;
++using Signature = std::array<uint8_t, 64>;
++using Digest = std::array<uint8_t, 32>;
++
++// An Atom as one unit: its manifest, its files and who signed it.
++struct AtomPackage {
++  AtomPackage();
++  AtomPackage(AtomPackage&&);
++  AtomPackage& operator=(AtomPackage&&);
++  AtomPackage(const AtomPackage&);
++  AtomPackage& operator=(const AtomPackage&);
++  ~AtomPackage();
++
++  std::string manifest_json;
++  // By path, as the manifest names them.
++  std::map<std::string, std::string> files;
++  // Ed25519. Unset for the Atoms that come with Oxygen, which are part of the
++  // browser itself.
++  PublicKey publisher_key = {};
++  Signature signature = {};
++};
++
++// The largest .oxatom file that is read.
++inline constexpr size_t kMaxPackageSize = 8 * 1024 * 1024;
++
++// SHA-256 over the manifest and every file with its path. Two packages with the
++// same digest have the same content, whoever signed them.
++Digest ComputeDigest(const AtomPackage& package);
++
++// The message that a publisher signs: a fixed prefix and the digest.
++std::string GetSignedMessage(const Digest& digest);
++
++// Whether the publisher key signed exactly this content.
++bool HasValidSignature(const AtomPackage& package);
++
++// Reads an .oxatom file, see docs/atoms.md. Checks the format, not the
++// signature or the manifest.
++base::expected<AtomPackage, std::string> ParsePackage(std::string_view contents);
++
++// A short, readable form of a key or digest, for people to compare.
++std::string FormatFingerprint(const std::array<uint8_t, 32>& bytes);
++
++}  // namespace oxygen::atoms
++
++#endif  // CHROME_BROWSER_OXYGEN_ATOMS_ATOM_PACKAGE_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_package.cc
+@@ -0,0 +1,125 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/atoms/atom_package.h"
++
++#include <optional>
++#include <vector>
++
++#include "base/base64.h"
++#include "base/containers/span.h"
++#include "base/json/json_reader.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/values.h"
++#include "chrome/browser/oxygen/atoms/atom_manifest.h"
++#include "crypto/hash.h"
++#include "third_party/boringssl/src/include/openssl/curve25519.h"
++
++namespace oxygen::atoms {
++
++namespace {
++
++constexpr char kDigestPrefix[] = "OxygenAtom/1\n";
++constexpr char kSignaturePrefix[] = "OxygenAtomSignature/1";
++constexpr size_t kMaxFiles = 64;
++
++template <size_t N>
++std::optional<std::array<uint8_t, N>> DecodeBase64Array(const base::Value* value) {
++  if (!value || !value->is_string()) {
++    return std::nullopt;
++  }
++  std::optional<std::vector<uint8_t>> bytes =
++      base::Base64Decode(value->GetString());
++  if (!bytes || bytes->size() != N) {
++    return std::nullopt;
++  }
++  std::array<uint8_t, N> result;
++  base::span(result).copy_from(*bytes);
++  return result;
++}
++
++}  // namespace
++
++AtomPackage::AtomPackage() = default;
++AtomPackage::AtomPackage(AtomPackage&&) = default;
++AtomPackage& AtomPackage::operator=(AtomPackage&&) = default;
++AtomPackage::AtomPackage(const AtomPackage&) = default;
++AtomPackage& AtomPackage::operator=(const AtomPackage&) = default;
++AtomPackage::~AtomPackage() = default;
++
++Digest ComputeDigest(const AtomPackage& package) {
++  // std::map keeps the paths sorted.
++  std::string text = base::StrCat(
++      {kDigestPrefix, base::HexEncode(crypto::hash::Sha256(package.manifest_json)),
++       "\n"});
++  for (const auto& [path, contents] : package.files) {
++    base::StrAppend(&text, {path, " ",
++                            base::HexEncode(crypto::hash::Sha256(contents)), "\n"});
++  }
++  return crypto::hash::Sha256(text);
++}
++
++std::string GetSignedMessage(const Digest& digest) {
++  std::string message(kSignaturePrefix, sizeof(kSignaturePrefix));
++  message.append(digest.begin(), digest.end());
++  return message;
++}
++
++bool HasValidSignature(const AtomPackage& package) {
++  const std::string message = GetSignedMessage(ComputeDigest(package));
++  return ED25519_verify(reinterpret_cast<const uint8_t*>(message.data()),
++                        message.size(), package.signature.data(),
++                        package.publisher_key.data()) == 1;
++}
++
++base::expected<AtomPackage, std::string> ParsePackage(std::string_view contents) {
++  if (contents.size() > kMaxPackageSize) {
++    return base::unexpected("The file is larger than 8 MB.");
++  }
++  std::optional<base::Value> root = base::JSONReader::Read(
++      contents, base::JSON_PARSE_RFC, /*max_depth=*/4);
++  if (!root || !root->is_dict()) {
++    return base::unexpected("This is not an Oxygen Atom.");
++  }
++  const base::DictValue& dict = root->GetDict();
++  if (dict.FindInt("oxygen_atom") != 1 || dict.size() != 5) {
++    return base::unexpected("This is not an Oxygen Atom, or one for a newer Oxygen.");
++  }
++  AtomPackage package;
++  const std::string* manifest = dict.FindString("manifest");
++  const base::DictValue* files = dict.FindDict("files");
++  const auto key = DecodeBase64Array<32>(dict.Find("publisher_key"));
++  const auto signature = DecodeBase64Array<64>(dict.Find("signature"));
++  if (!manifest || !files || !key || !signature) {
++    return base::unexpected("The Atom is incomplete.");
++  }
++  if (files->size() > kMaxFiles) {
++    return base::unexpected("The Atom has too many files.");
++  }
++  package.manifest_json = *manifest;
++  package.publisher_key = *key;
++  package.signature = *signature;
++  for (const auto [path, value] : *files) {
++    std::string decoded;
++    if (!IsValidFilePath(path) || !value.is_string() ||
++        !base::Base64Decode(value.GetString(), &decoded)) {
++      return base::unexpected(base::StrCat({"The Atom has a bad file: ", path}));
++    }
++    package.files.emplace(path, std::move(decoded));
++  }
++  return package;
++}
++
++std::string FormatFingerprint(const std::array<uint8_t, 32>& bytes) {
++  // 16 bytes in groups of four hex digits are enough to tell keys apart.
++  const std::string hex = base::HexEncode(base::span(bytes).first<16>());
++  std::string result;
++  for (size_t i = 0; i < hex.size(); i += 4) {
++    base::StrAppend(&result, {i ? " " : "", std::string_view(hex).substr(i, 4)});
++  }
++  return result;
++}
++
++}  // namespace oxygen::atoms
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/builtin_atoms.h
+@@ -0,0 +1,47 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_ATOMS_BUILTIN_ATOMS_H_
++#define CHROME_BROWSER_OXYGEN_ATOMS_BUILTIN_ATOMS_H_
++
++#include <stdint.h>
++
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "base/containers/span.h"
++#include "chrome/browser/oxygen/atoms/atom_package.h"
++
++namespace oxygen::atoms {
++
++// A file of an Atom that comes with Oxygen, compiled into the browser.
++struct BuiltinAtomFile {
++  // The folder below builtin/.
++  std::string_view atom;
++  std::string_view path;
++  base::span<const uint8_t> data;
++  // SHA-256 in uppercase hex, from the build.
++  std::string_view sha256;
++};
++
++// Defined in the file that generate_builtin_atoms.py writes.
++base::span<const BuiltinAtomFile> GetBuiltinAtomFiles();
++
++// The built-in Atoms as packages. A file whose bytes don't match the hash from
++// the build makes its Atom fail with that problem instead.
++struct BuiltinAtom {
++  BuiltinAtom();
++  BuiltinAtom(BuiltinAtom&&);
++  BuiltinAtom& operator=(BuiltinAtom&&);
++  ~BuiltinAtom();
++
++  AtomPackage package;
++  std::string problem;
++};
++std::vector<BuiltinAtom> LoadBuiltinAtoms(base::span<const BuiltinAtomFile> files);
++
++}  // namespace oxygen::atoms
++
++#endif  // CHROME_BROWSER_OXYGEN_ATOMS_BUILTIN_ATOMS_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/builtin_atoms.cc
+@@ -0,0 +1,46 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/atoms/builtin_atoms.h"
++
++#include <map>
++
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "chrome/browser/oxygen/atoms/atom_manifest.h"
++#include "crypto/hash.h"
++
++namespace oxygen::atoms {
++
++BuiltinAtom::BuiltinAtom() = default;
++BuiltinAtom::BuiltinAtom(BuiltinAtom&&) = default;
++BuiltinAtom& BuiltinAtom::operator=(BuiltinAtom&&) = default;
++BuiltinAtom::~BuiltinAtom() = default;
++
++std::vector<BuiltinAtom> LoadBuiltinAtoms(base::span<const BuiltinAtomFile> files) {
++  std::map<std::string_view, BuiltinAtom> atoms;
++  for (const BuiltinAtomFile& file : files) {
++    BuiltinAtom& atom = atoms[file.atom];
++    if (base::HexEncode(crypto::hash::Sha256(file.data)) != file.sha256) {
++      atom.problem = base::StrCat({std::string(file.path), " has changed."});
++      continue;
++    }
++    std::string contents(file.data.begin(), file.data.end());
++    if (file.path == kManifestFile) {
++      atom.package.manifest_json = std::move(contents);
++    } else {
++      atom.package.files.emplace(file.path, std::move(contents));
++    }
++  }
++  std::vector<BuiltinAtom> result;
++  for (auto& [name, atom] : atoms) {
++    if (atom.problem.empty() && atom.package.manifest_json.empty()) {
++      atom.problem = "atom.json is missing.";
++    }
++    result.push_back(std::move(atom));
++  }
++  return result;
++}
++
++}  // namespace oxygen::atoms
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_service.h
+@@ -0,0 +1,207 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_ATOMS_ATOM_SERVICE_H_
++#define CHROME_BROWSER_OXYGEN_ATOMS_ATOM_SERVICE_H_
++
++#include <map>
++#include <memory>
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/callback_list.h"
++#include "base/containers/span.h"
++#include "base/files/file_path.h"
++#include "base/functional/callback.h"
++#include "base/functional/callback_helpers.h"
++#include "base/memory/raw_ref.h"
++#include "base/memory/weak_ptr.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/types/expected.h"
++#include "chrome/browser/oxygen/atoms/atom_approvals.h"
++#include "chrome/browser/oxygen/atoms/atom_files.h"
++#include "chrome/browser/oxygen/atoms/atom_manifest.h"
++#include "chrome/browser/oxygen/atoms/atom_package.h"
++#include "chrome/browser/oxygen/atoms/builtin_atoms.h"
++#include "chrome/common/renderer_configuration.mojom.h"
++#include "components/keyed_service/core/keyed_service.h"
++#include "components/prefs/pref_change_registrar.h"
++
++class PrefService;
++
++namespace oxygen::atoms {
++
++enum class Source {
++  // Comes with Oxygen, compiled into the browser.
++  kBuiltIn,
++  // A signed .oxatom file that the user installed and allowed.
++  kInstalled,
++  // A folder that the user allowed in developer mode.
++  kDeveloper,
++  // Found in the Atoms folder, but not installed by the user through Oxygen,
++  // or changed since. Never runs.
++  kUnknown,
++};
++
++// What the Atoms page shows about an Atom.
++struct AtomInfo {
++  AtomInfo();
++  AtomInfo(const AtomInfo&);
++  AtomInfo& operator=(const AtomInfo&);
++  ~AtomInfo();
++
++  // For kUnknown, the name of the folder.
++  std::string id;
++  std::string name;
++  std::string version;
++  std::string description;
++  Source source = Source::kBuiltIn;
++  bool enabled = false;
++  bool runs_on_all_sites = false;
++  bool uses_main_world = false;
++  std::vector<std::string> sites;
++  // FormatFingerprint() of the key that signed it, for installed Atoms.
++  std::string publisher;
++  // For developer Atoms.
++  base::FilePath folder;
++  // Why the Atom can't run, if it can't.
++  std::string problem;
++};
++
++// An Atom that the user picked, to be shown before they allow it.
++struct PendingAtom {
++  PendingAtom();
++  PendingAtom(const PendingAtom&);
++  PendingAtom& operator=(const PendingAtom&);
++  ~PendingAtom();
++
++  // Pass to Approve().
++  std::string token;
++  AtomInfo info;
++  // FormatFingerprint() of the content.
++  std::string content_fingerprint;
++  // The version that it replaces, if any.
++  std::optional<std::string> replaces_version;
++};
++
++// The Oxygen Atoms of a profile: loads and verifies them, and tells which are
++// active. Incognito windows use the Atoms of their profile.
++//
++// Only Atoms that come with Oxygen run without asking. Others run only after the
++// user picked them in the Atoms page and allowed exactly that content, and are
++// verified again whenever they load.
++class AtomService : public KeyedService {
++ public:
++  // `device_key` is nullopt if Windows can't decrypt the profile's key; then
++  // only Atoms that come with Oxygen run.
++  AtomService(PrefService& prefs,
++              const base::FilePath& atoms_dir,
++              base::span<const BuiltinAtomFile> builtin,
++              std::optional<DeviceKey> device_key);
++  AtomService(const AtomService&) = delete;
++  AtomService& operator=(const AtomService&) = delete;
++  ~AtomService() override;
++
++  // The Atoms to run in pages now, with their code. Incognito windows only get
++  // the Atoms that come with Oxygen.
++  std::vector<chrome::mojom::ActiveAtomPtr> GetActiveAtoms(
++      bool incognito = false) const;
++
++  // The Atoms to list, without hidden ones.
++  std::vector<AtomInfo> GetAtoms() const;
++
++  // Returns false if there is no such Atom, it can't run, or it is hidden.
++  bool SetEnabled(const std::string& id, bool enabled);
++
++  using InspectCallback =
++      base::OnceCallback<void(base::expected<PendingAtom, std::string>)>;
++  // Reads a signed .oxatom file that the user picked in a file dialog.
++  void InspectPackage(const base::FilePath& path, InspectCallback callback);
++  // Reads a folder that the user picked, in developer mode only.
++  void InspectFolder(const base::FilePath& folder, InspectCallback callback);
++
++  // Installs what InspectPackage() or InspectFolder() read, after the user
++  // allowed it. Calls back with an error, or an empty string.
++  void Approve(const std::string& token,
++               base::OnceCallback<void(std::string)> callback);
++  // Forgets an inspected Atom that the user didn't allow.
++  void Discard(const std::string& token);
++
++  // Removes an installed, developer or unknown Atom.
++  void Remove(const std::string& id, base::OnceClosure callback);
++
++  // Reads a developer Atom's folder again and allows its current content.
++  void Reload(const std::string& id, base::OnceCallback<void(std::string)> callback);
++
++  bool IsDeveloperModeOn() const;
++  // Returns false if the profile's key is unusable. Switching off removes the
++  // developer Atoms' approvals.
++  bool SetDeveloperMode(bool on);
++
++  // Called whenever GetActiveAtoms() or GetAtoms() may have changed.
++  base::CallbackListSubscription AddObserver(base::RepeatingClosure callback);
++
++  // Reads the installed and developer Atoms again. Done once at startup.
++  void LoadFromDisk(base::OnceClosure done = base::DoNothing());
++
++ private:
++  struct LoadedAtom {
++    LoadedAtom();
++    LoadedAtom(LoadedAtom&&);
++    LoadedAtom& operator=(LoadedAtom&&);
++    ~LoadedAtom();
++
++    AtomPackage package;
++    AtomManifest manifest;
++    Source source = Source::kBuiltIn;
++    // The folder below atoms_dir_, for installed and unknown Atoms.
++    std::string folder_name;
++    std::string problem;
++  };
++
++  struct Pending {
++    Pending();
++    Pending(Pending&&);
++    Pending& operator=(Pending&&);
++    ~Pending();
++
++    Approval approval;
++    AtomManifest manifest;
++    // For packages: the file as read.
++    std::string contents;
++  };
++
++  struct DiskState;
++
++  void LoadBuiltin(base::span<const BuiltinAtomFile> files);
++  void OnLoadedFromDisk(base::OnceClosure done, std::unique_ptr<DiskState> state);
++  // Checks a third-party package against the user's approval.
++  LoadedAtom VerifyThirdParty(AtomPackage package,
++                              Source source,
++                              const std::string& folder_name) const;
++  void OnInspected(InspectCallback callback,
++                   Approval::Kind kind,
++                   base::FilePath folder,
++                   base::expected<PackageFile, std::string> file);
++  const LoadedAtom* Find(const std::string& id) const;
++  bool IsEnabled(const LoadedAtom& atom) const;
++  AtomInfo ToInfo(const LoadedAtom& atom) const;
++  void NotifyChanged();
++
++  const raw_ref<PrefService> prefs_;
++  const base::FilePath atoms_dir_;
++  std::unique_ptr<ApprovalStore> approvals_;
++  scoped_refptr<base::SequencedTaskRunner> file_task_runner_;
++  std::vector<LoadedAtom> builtin_atoms_;
++  std::vector<LoadedAtom> other_atoms_;
++  std::map<std::string, Pending> pending_;
++  PrefChangeRegistrar pref_change_registrar_;
++  base::RepeatingClosureList observers_;
++  base::WeakPtrFactory<AtomService> weak_factory_{this};
++};
++
++}  // namespace oxygen::atoms
++
++#endif  // CHROME_BROWSER_OXYGEN_ATOMS_ATOM_SERVICE_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_service.cc
+@@ -0,0 +1,575 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/atoms/atom_service.h"
++
++#include <algorithm>
++#include <set>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/task/thread_pool.h"
++#include "base/types/expected_macros.h"
++#include "base/values.h"
++#include "chrome/browser/oxygen/atoms/atom_prefs.h"
++#include "chrome/browser/oxygen/privacy/oxygen_privacy_prefs.h"
++#include "components/prefs/pref_service.h"
++#include "components/prefs/scoped_user_pref_update.h"
++#include "crypto/random.h"
++
++namespace oxygen::atoms {
++
++namespace {
++
++chrome::mojom::AtomRunAt ToMojo(RunAt run_at) {
++  switch (run_at) {
++    case RunAt::kDocumentStart:
++      return chrome::mojom::AtomRunAt::kDocumentStart;
++    case RunAt::kDocumentEnd:
++      return chrome::mojom::AtomRunAt::kDocumentEnd;
++    case RunAt::kDocumentIdle:
++      return chrome::mojom::AtomRunAt::kDocumentIdle;
++  }
++}
++
++std::vector<std::string> GetSites(const AtomManifest& manifest) {
++  std::set<std::string> sites;
++  for (const ScriptEntry& script : manifest.scripts) {
++    sites.insert(script.sites.begin(), script.sites.end());
++  }
++  for (const StyleEntry& style : manifest.styles) {
++    sites.insert(style.sites.begin(), style.sites.end());
++  }
++  return {sites.begin(), sites.end()};
++}
++
++std::set<std::string> GetPaths(const AtomPackage& package) {
++  std::set<std::string> paths;
++  for (const auto& [path, contents] : package.files) {
++    paths.insert(path);
++  }
++  return paths;
++}
++
++}  // namespace
++
++AtomInfo::AtomInfo() = default;
++AtomInfo::AtomInfo(const AtomInfo&) = default;
++AtomInfo& AtomInfo::operator=(const AtomInfo&) = default;
++AtomInfo::~AtomInfo() = default;
++
++PendingAtom::PendingAtom() = default;
++PendingAtom::PendingAtom(const PendingAtom&) = default;
++PendingAtom& PendingAtom::operator=(const PendingAtom&) = default;
++PendingAtom::~PendingAtom() = default;
++
++AtomService::LoadedAtom::LoadedAtom() = default;
++AtomService::LoadedAtom::LoadedAtom(LoadedAtom&&) = default;
++AtomService::LoadedAtom& AtomService::LoadedAtom::operator=(LoadedAtom&&) =
++    default;
++AtomService::LoadedAtom::~LoadedAtom() = default;
++
++AtomService::Pending::Pending() = default;
++AtomService::Pending::Pending(Pending&&) = default;
++AtomService::Pending& AtomService::Pending::operator=(Pending&&) = default;
++AtomService::Pending::~Pending() = default;
++
++// What LoadFromDisk() read on the file sequence.
++struct AtomService::DiskState {
++  std::vector<std::pair<std::string, base::expected<PackageFile, std::string>>>
++      installed;
++  std::vector<std::pair<std::string, base::expected<AtomPackage, std::string>>>
++      folders;
++};
++
++AtomService::AtomService(PrefService& prefs,
++                         const base::FilePath& atoms_dir,
++                         base::span<const BuiltinAtomFile> builtin,
++                         std::optional<DeviceKey> device_key)
++    : prefs_(prefs),
++      atoms_dir_(atoms_dir),
++      file_task_runner_(base::ThreadPool::CreateSequencedTaskRunner(
++          {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
++           base::TaskShutdownBehavior::BLOCK_SHUTDOWN})) {
++  if (device_key) {
++    approvals_ = std::make_unique<ApprovalStore>(prefs, *device_key);
++  }
++  LoadBuiltin(builtin);
++  pref_change_registrar_.Init(&prefs);
++  const auto notify = base::BindRepeating(&AtomService::NotifyChanged,
++                                          base::Unretained(this));
++  for (const char* pref :
++       {kDisabledAtoms, privacy::kExemptSites,
++        privacy::GetPrefName(privacy::Protection::kAdBlocking)}) {
++    pref_change_registrar_.Add(pref, notify);
++  }
++}
++
++AtomService::~AtomService() = default;
++
++void AtomService::LoadBuiltin(base::span<const BuiltinAtomFile> files) {
++  for (BuiltinAtom& builtin : LoadBuiltinAtoms(files)) {
++    LoadedAtom atom;
++    atom.source = Source::kBuiltIn;
++    atom.problem = std::move(builtin.problem);
++    atom.package = std::move(builtin.package);
++    if (atom.problem.empty()) {
++      auto manifest = ParseManifest(atom.package.manifest_json, Trust::kOfficial);
++      if (!manifest.has_value()) {
++        atom.problem = manifest.error();
++      } else if (manifest->GetFiles() != GetPaths(atom.package)) {
++        atom.problem = "The files don't match atom.json.";
++      } else {
++        atom.manifest = *std::move(manifest);
++      }
++    }
++    builtin_atoms_.push_back(std::move(atom));
++  }
++}
++
++void AtomService::LoadFromDisk(base::OnceClosure done) {
++  // Developer Atoms are read from the folders that the user allowed.
++  std::vector<std::pair<std::string, base::FilePath>> folders;
++  if (approvals_ && approvals_->IsDeveloperModeOn()) {
++    for (const auto [id, record] : prefs_->GetDict(kApprovals)) {
++      if (std::optional<Approval> approval = approvals_->Get(id);
++          approval && approval->kind == Approval::Kind::kFolder) {
++        folders.emplace_back(id, approval->folder);
++      }
++    }
++  }
++  file_task_runner_->PostTaskAndReplyWithResult(
++      FROM_HERE,
++      base::BindOnce(
++          [](base::FilePath atoms_dir,
++             std::vector<std::pair<std::string, base::FilePath>> folders) {
++            auto state = std::make_unique<DiskState>();
++            state->installed = ReadInstalled(atoms_dir);
++            for (const auto& [id, folder] : folders) {
++              state->folders.emplace_back(id, ReadFolder(folder));
++            }
++            return state;
++          },
++          atoms_dir_, std::move(folders)),
++      base::BindOnce(&AtomService::OnLoadedFromDisk, weak_factory_.GetWeakPtr(),
++                     std::move(done)));
++}
++
++void AtomService::OnLoadedFromDisk(base::OnceClosure done,
++                                   std::unique_ptr<DiskState> state) {
++  other_atoms_.clear();
++  for (auto& [folder_name, file] : state->installed) {
++    if (!file.has_value()) {
++      LoadedAtom atom;
++      atom.source = Source::kUnknown;
++      atom.folder_name = folder_name;
++      atom.manifest.id = folder_name;
++      atom.manifest.name = folder_name;
++      atom.problem = file.error();
++      other_atoms_.push_back(std::move(atom));
++      continue;
++    }
++    other_atoms_.push_back(VerifyThirdParty(std::move(file->package),
++                                            Source::kInstalled, folder_name));
++  }
++  for (auto& [id, package] : state->folders) {
++    if (!package.has_value()) {
++      LoadedAtom atom;
++      atom.source = Source::kDeveloper;
++      atom.manifest.id = id;
++      atom.manifest.name = id;
++      atom.problem = package.error();
++      other_atoms_.push_back(std::move(atom));
++      continue;
++    }
++    other_atoms_.push_back(
++        VerifyThirdParty(*std::move(package), Source::kDeveloper, id));
++  }
++  NotifyChanged();
++  std::move(done).Run();
++}
++
++AtomService::LoadedAtom AtomService::VerifyThirdParty(
++    AtomPackage package,
++    Source source,
++    const std::string& folder_name) const {
++  LoadedAtom atom;
++  atom.source = source;
++  atom.folder_name = folder_name;
++  atom.manifest.id = folder_name;
++  atom.manifest.name = folder_name;
++  auto manifest = ParseManifest(package.manifest_json, Trust::kThirdParty);
++  if (!manifest.has_value()) {
++    atom.problem = manifest.error();
++  } else if (manifest->GetFiles() != GetPaths(package)) {
++    atom.problem = "The files don't match atom.json.";
++  } else if (manifest->id != folder_name) {
++    atom.problem = "The Atom is in the folder of another one.";
++  } else if (source == Source::kInstalled && !HasValidSignature(package)) {
++    atom.problem = "The signature is wrong. The Atom has been changed.";
++  } else {
++    atom.manifest = *manifest;
++  }
++  atom.package = std::move(package);
++  if (!atom.problem.empty()) {
++    atom.source = source == Source::kDeveloper ? source : Source::kUnknown;
++    return atom;
++  }
++
++  const std::optional<Approval> approval =
++      approvals_ ? approvals_->Get(atom.manifest.id) : std::nullopt;
++  const Approval::Kind kind = source == Source::kInstalled
++                                  ? Approval::Kind::kPackage
++                                  : Approval::Kind::kFolder;
++  if (!approvals_) {
++    atom.problem = "Windows can't confirm your approvals on this PC.";
++  } else if (!approval || approval->kind != kind) {
++    atom.problem = "You didn't install this Atom through Oxygen.";
++  } else if (approval->digest != ComputeDigest(atom.package) ||
++             (kind == Approval::Kind::kPackage &&
++              approval->publisher_key != atom.package.publisher_key)) {
++    atom.problem = source == Source::kDeveloper
++                       ? "The files changed. Reload to allow them."
++                       : "The Atom changed since you allowed it.";
++  } else if (std::ranges::any_of(builtin_atoms_, [&](const LoadedAtom& builtin) {
++               return builtin.manifest.id == atom.manifest.id;
++             })) {
++    atom.problem = "An Atom of Oxygen has the same id.";
++  }
++  if (!atom.problem.empty() && source == Source::kInstalled) {
++    atom.source = Source::kUnknown;
++  }
++  return atom;
++}
++
++const AtomService::LoadedAtom* AtomService::Find(const std::string& id) const {
++  for (const auto* list : {&builtin_atoms_, &other_atoms_}) {
++    for (const LoadedAtom& atom : *list) {
++      if (atom.manifest.id == id) {
++        return &atom;
++      }
++    }
++  }
++  return nullptr;
++}
++
++bool AtomService::IsEnabled(const LoadedAtom& atom) const {
++  if (!atom.problem.empty() || atom.source == Source::kUnknown) {
++    return false;
++  }
++  if (atom.manifest.protection == Protection::kAdBlocking &&
++      !privacy::IsProtectionEnabled(*prefs_,
++                                    privacy::Protection::kAdBlocking)) {
++    return false;
++  }
++  return atom.manifest.hidden ||
++         !prefs_->GetList(kDisabledAtoms).contains(atom.manifest.id);
++}
++
++std::vector<chrome::mojom::ActiveAtomPtr> AtomService::GetActiveAtoms(
++    bool incognito) const {
++  std::vector<chrome::mojom::ActiveAtomPtr> result;
++  for (const auto* list : {&builtin_atoms_, &other_atoms_}) {
++    for (const LoadedAtom& atom : *list) {
++      if (!IsEnabled(atom) || (incognito && atom.source != Source::kBuiltIn)) {
++        continue;
++      }
++      auto active = chrome::mojom::ActiveAtom::New();
++      active->id = atom.manifest.id;
++      active->name = atom.manifest.name;
++      for (const ScriptEntry& entry : atom.manifest.scripts) {
++        active->scripts.push_back(chrome::mojom::AtomScript::New(
++            entry.sites,
++            entry.world == World::kMain ? chrome::mojom::AtomWorld::kMain
++                                        : chrome::mojom::AtomWorld::kIsolated,
++            ToMojo(entry.run_at), entry.all_frames,
++            atom.package.files.at(entry.file), entry.file));
++      }
++      for (const StyleEntry& entry : atom.manifest.styles) {
++        active->styles.push_back(chrome::mojom::AtomStyle::New(
++            entry.sites, entry.all_frames, atom.package.files.at(entry.file)));
++      }
++      if (atom.manifest.protection != Protection::kNone) {
++        for (const base::Value& site : prefs_->GetList(privacy::kExemptSites)) {
++          if (site.is_string()) {
++            active->paused_sites.push_back(site.GetString());
++          }
++        }
++      }
++      result.push_back(std::move(active));
++    }
++  }
++  return result;
++}
++
++AtomInfo AtomService::ToInfo(const LoadedAtom& atom) const {
++  AtomInfo info;
++  info.id = atom.manifest.id;
++  info.name = atom.manifest.name;
++  info.version = atom.manifest.version;
++  info.description = atom.manifest.description;
++  info.source = atom.source;
++  info.enabled = IsEnabled(atom);
++  info.runs_on_all_sites = atom.manifest.RunsOnAllSites();
++  info.uses_main_world = atom.manifest.UsesMainWorld();
++  info.sites = GetSites(atom.manifest);
++  if (atom.source == Source::kInstalled || atom.source == Source::kUnknown) {
++    if (atom.package.publisher_key != PublicKey{}) {
++      info.publisher = FormatFingerprint(atom.package.publisher_key);
++    }
++  }
++  if (atom.source == Source::kDeveloper && approvals_) {
++    if (std::optional<Approval> approval = approvals_->Get(atom.manifest.id)) {
++      info.folder = approval->folder;
++    }
++  }
++  info.problem = atom.problem;
++  return info;
++}
++
++std::vector<AtomInfo> AtomService::GetAtoms() const {
++  std::vector<AtomInfo> result;
++  for (const auto* list : {&builtin_atoms_, &other_atoms_}) {
++    for (const LoadedAtom& atom : *list) {
++      if (!atom.manifest.hidden) {
++        result.push_back(ToInfo(atom));
++      }
++    }
++  }
++  return result;
++}
++
++bool AtomService::SetEnabled(const std::string& id, bool enabled) {
++  const LoadedAtom* atom = Find(id);
++  if (!atom || atom->manifest.hidden || !atom->problem.empty() ||
++      atom->source == Source::kUnknown) {
++    return false;
++  }
++  ScopedListPrefUpdate update(&*prefs_, kDisabledAtoms);
++  update->EraseValue(base::Value(id));
++  if (!enabled) {
++    update->Append(id);
++  }
++  return true;
++}
++
++void AtomService::InspectPackage(const base::FilePath& path,
++                                 InspectCallback callback) {
++  file_task_runner_->PostTaskAndReplyWithResult(
++      FROM_HERE, base::BindOnce(&ReadPackageFile, path),
++      base::BindOnce(&AtomService::OnInspected, weak_factory_.GetWeakPtr(),
++                     std::move(callback), Approval::Kind::kPackage,
++                     base::FilePath()));
++}
++
++void AtomService::InspectFolder(const base::FilePath& folder,
++                                InspectCallback callback) {
++  if (!IsDeveloperModeOn()) {
++    std::move(callback).Run(base::unexpected("Developer mode is off."));
++    return;
++  }
++  file_task_runner_->PostTaskAndReplyWithResult(
++      FROM_HERE,
++      base::BindOnce(
++          [](base::FilePath folder) -> base::expected<PackageFile, std::string> {
++            ASSIGN_OR_RETURN(AtomPackage package, ReadFolder(folder));
++            PackageFile file;
++            file.package = std::move(package);
++            return file;
++          },
++          folder),
++      base::BindOnce(&AtomService::OnInspected, weak_factory_.GetWeakPtr(),
++                     std::move(callback), Approval::Kind::kFolder, folder));
++}
++
++void AtomService::OnInspected(InspectCallback callback,
++                              Approval::Kind kind,
++                              base::FilePath folder,
++                              base::expected<PackageFile, std::string> file) {
++  if (!file.has_value()) {
++    std::move(callback).Run(base::unexpected(file.error()));
++    return;
++  }
++  if (!approvals_) {
++    std::move(callback).Run(
++        base::unexpected("Windows can't protect your approvals on this PC."));
++    return;
++  }
++  const AtomPackage& package = file->package;
++  auto manifest = ParseManifest(package.manifest_json, Trust::kThirdParty);
++  if (!manifest.has_value()) {
++    std::move(callback).Run(base::unexpected(manifest.error()));
++    return;
++  }
++  if (manifest->GetFiles() != GetPaths(package)) {
++    std::move(callback).Run(
++        base::unexpected("The Atom has files that atom.json doesn't name."));
++    return;
++  }
++  if (kind == Approval::Kind::kPackage && !HasValidSignature(package)) {
++    std::move(callback).Run(base::unexpected(
++        "The signature is wrong. The Atom was changed after it was signed."));
++    return;
++  }
++  PendingAtom pending;
++  if (const LoadedAtom* existing = Find(manifest->id)) {
++    if (existing->source == Source::kBuiltIn) {
++      std::move(callback).Run(base::unexpected("An Atom of Oxygen has this id."));
++      return;
++    }
++    if (existing->source == Source::kInstalled && existing->problem.empty()) {
++      if (kind != Approval::Kind::kPackage ||
++          existing->package.publisher_key != package.publisher_key) {
++        std::move(callback).Run(base::unexpected(
++            "Another publisher's Atom has this id. Remove it first."));
++        return;
++      }
++      pending.replaces_version = existing->manifest.version;
++    }
++  }
++
++  Pending stored;
++  stored.approval.kind = kind;
++  stored.approval.id = manifest->id;
++  stored.approval.publisher_key = package.publisher_key;
++  stored.approval.digest = ComputeDigest(package);
++  stored.approval.folder = folder;
++  stored.manifest = *manifest;
++  stored.contents = std::move(file->contents);
++
++  LoadedAtom shown;
++  shown.manifest = *manifest;
++  shown.package = package;
++  shown.source =
++      kind == Approval::Kind::kPackage ? Source::kInstalled : Source::kDeveloper;
++  pending.info = ToInfo(shown);
++  pending.info.enabled = false;
++  pending.info.folder = folder;
++  pending.content_fingerprint = FormatFingerprint(stored.approval.digest);
++  pending.token = base::HexEncode(crypto::RandBytesAsArray<16>());
++  pending_.emplace(pending.token, std::move(stored));
++  std::move(callback).Run(std::move(pending));
++}
++
++void AtomService::Approve(const std::string& token,
++                          base::OnceCallback<void(std::string)> callback) {
++  const auto it = pending_.find(token);
++  if (it == pending_.end() || !approvals_) {
++    std::move(callback).Run("Pick the Atom again.");
++    return;
++  }
++  Pending pending = std::move(it->second);
++  pending_.erase(it);
++  const auto finish = [](base::WeakPtr<AtomService> service, Approval approval,
++                         base::OnceCallback<void(std::string)> callback,
++                         bool written) {
++    if (!service || !written) {
++      std::move(callback).Run("The Atom couldn't be saved.");
++      return;
++    }
++    service->approvals_->Set(approval);
++    ScopedListPrefUpdate(&*service->prefs_, kDisabledAtoms)
++        ->EraseValue(base::Value(approval.id));
++    service->LoadFromDisk(base::BindOnce(std::move(callback), std::string()));
++  };
++  if (pending.approval.kind == Approval::Kind::kFolder) {
++    finish(weak_factory_.GetWeakPtr(), pending.approval, std::move(callback),
++           /*written=*/true);
++    return;
++  }
++  file_task_runner_->PostTaskAndReplyWithResult(
++      FROM_HERE,
++      base::BindOnce(&WriteInstalled, atoms_dir_, pending.approval.id,
++                     std::move(pending.contents)),
++      base::BindOnce(finish, weak_factory_.GetWeakPtr(), pending.approval,
++                     std::move(callback)));
++}
++
++void AtomService::Discard(const std::string& token) {
++  pending_.erase(token);
++}
++
++void AtomService::Remove(const std::string& id, base::OnceClosure callback) {
++  const LoadedAtom* atom = Find(id);
++  if (!atom || atom->source == Source::kBuiltIn) {
++    std::move(callback).Run();
++    return;
++  }
++  if (approvals_) {
++    approvals_->Remove(id);
++  }
++  if (atom->source == Source::kDeveloper) {
++    LoadFromDisk(std::move(callback));
++    return;
++  }
++  file_task_runner_->PostTaskAndReply(
++      FROM_HERE,
++      base::BindOnce(base::IgnoreResult(&DeleteInstalled), atoms_dir_,
++                     atom->folder_name),
++      base::BindOnce(&AtomService::LoadFromDisk, weak_factory_.GetWeakPtr(),
++                     std::move(callback)));
++}
++
++void AtomService::Reload(const std::string& id,
++                         base::OnceCallback<void(std::string)> callback) {
++  const LoadedAtom* atom = Find(id);
++  std::optional<Approval> approval =
++      approvals_ ? approvals_->Get(id) : std::nullopt;
++  if (!atom || atom->source != Source::kDeveloper || !approval ||
++      !IsDeveloperModeOn()) {
++    std::move(callback).Run("This is not a developer Atom.");
++    return;
++  }
++  InspectFolder(approval->folder,
++                base::BindOnce(
++                    [](base::WeakPtr<AtomService> service, std::string id,
++                       base::OnceCallback<void(std::string)> callback,
++                       base::expected<PendingAtom, std::string> pending) {
++                      if (!service || !pending.has_value()) {
++                        std::move(callback).Run(
++                            pending.has_value() ? "" : pending.error());
++                        return;
++                      }
++                      if (pending->info.id != id) {
++                        service->Discard(pending->token);
++                        std::move(callback).Run(
++                            "The folder now holds another Atom.");
++                        return;
++                      }
++                      service->Approve(pending->token, std::move(callback));
++                    },
++                    weak_factory_.GetWeakPtr(), id, std::move(callback)));
++}
++
++bool AtomService::IsDeveloperModeOn() const {
++  return approvals_ && approvals_->IsDeveloperModeOn();
++}
++
++bool AtomService::SetDeveloperMode(bool on) {
++  if (!approvals_) {
++    return false;
++  }
++  approvals_->SetDeveloperMode(on);
++  if (!on) {
++    for (const LoadedAtom& atom : other_atoms_) {
++      if (atom.source == Source::kDeveloper) {
++        approvals_->Remove(atom.manifest.id);
++      }
++    }
++  }
++  LoadFromDisk();
++  return true;
++}
++
++base::CallbackListSubscription AtomService::AddObserver(
++    base::RepeatingClosure callback) {
++  return observers_.Add(std::move(callback));
++}
++
++void AtomService::NotifyChanged() {
++  observers_.Notify();
++}
++
++}  // namespace oxygen::atoms
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_service_factory.h
+@@ -0,0 +1,35 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_ATOMS_ATOM_SERVICE_FACTORY_H_
++#define CHROME_BROWSER_OXYGEN_ATOMS_ATOM_SERVICE_FACTORY_H_
++
++#include "base/no_destructor.h"
++#include "chrome/browser/profiles/profile_keyed_service_factory.h"
++
++class Profile;
++
++namespace oxygen::atoms {
++
++class AtomService;
++
++class AtomServiceFactory : public ProfileKeyedServiceFactory {
++ public:
++  static AtomService* GetForProfile(Profile* profile);
++  static AtomServiceFactory* GetInstance();
++
++ private:
++  friend base::NoDestructor<AtomServiceFactory>;
++
++  AtomServiceFactory();
++  ~AtomServiceFactory() override;
++
++  // BrowserContextKeyedServiceFactory:
++  std::unique_ptr<KeyedService> BuildServiceInstanceForBrowserContext(
++      content::BrowserContext* context) const override;
++};
++
++}  // namespace oxygen::atoms
++
++#endif  // CHROME_BROWSER_OXYGEN_ATOMS_ATOM_SERVICE_FACTORY_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_service_factory.cc
+@@ -0,0 +1,48 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/atoms/atom_service_factory.h"
++
++#include "chrome/browser/oxygen/atoms/atom_approvals.h"
++#include "chrome/browser/oxygen/atoms/atom_service.h"
++#include "chrome/browser/oxygen/atoms/builtin_atoms.h"
++#include "chrome/browser/profiles/profile.h"
++
++namespace oxygen::atoms {
++
++// static
++AtomService* AtomServiceFactory::GetForProfile(Profile* profile) {
++  return static_cast<AtomService*>(
++      GetInstance()->GetServiceForBrowserContext(profile, /*create=*/true));
++}
++
++// static
++AtomServiceFactory* AtomServiceFactory::GetInstance() {
++  static base::NoDestructor<AtomServiceFactory> instance;
++  return instance.get();
++}
++
++AtomServiceFactory::AtomServiceFactory()
++    : ProfileKeyedServiceFactory(
++          "OxygenAtomService",
++          ProfileSelections::Builder()
++              .WithRegular(ProfileSelection::kRedirectedToOriginal)
++              .WithGuest(ProfileSelection::kRedirectedToOriginal)
++              .Build()) {}
++
++AtomServiceFactory::~AtomServiceFactory() = default;
++
++std::unique_ptr<KeyedService>
++AtomServiceFactory::BuildServiceInstanceForBrowserContext(
++    content::BrowserContext* context) const {
++  Profile* profile = Profile::FromBrowserContext(context);
++  PrefService& prefs = *profile->GetPrefs();
++  auto service = std::make_unique<AtomService>(
++      prefs, profile->GetPath().Append(FILE_PATH_LITERAL("Oxygen Atoms")),
++      GetBuiltinAtomFiles(), LoadOrCreateDeviceKey(prefs));
++  service->LoadFromDisk();
++  return service;
++}
++
++}  // namespace oxygen::atoms
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_prefs.h
+@@ -0,0 +1,30 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_ATOMS_ATOM_PREFS_H_
++#define CHROME_BROWSER_OXYGEN_ATOMS_ATOM_PREFS_H_
++
++namespace user_prefs {
++class PrefRegistrySyncable;
++}
++
++namespace oxygen::atoms {
++
++// Atoms that the user switched off. Atoms that come with Oxygen are on by
++// default; others only run once the user allowed them.
++inline constexpr char kDisabledAtoms[] = "oxygen.atoms.disabled";
++
++// The Atoms from outside Oxygen that the user allowed, by id, each with a MAC.
++// See atom_approvals.h.
++inline constexpr char kApprovals[] = "oxygen.atoms.approvals";
++// Whether unsigned Atoms can be loaded from folders, with a MAC.
++inline constexpr char kDeveloperMode[] = "oxygen.atoms.developer_mode";
++// The key for the MACs, encrypted for this Windows account.
++inline constexpr char kDeviceKey[] = "oxygen.atoms.device_key";
++
++void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
++
++}  // namespace oxygen::atoms
++
++#endif  // CHROME_BROWSER_OXYGEN_ATOMS_ATOM_PREFS_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_prefs.cc
+@@ -0,0 +1,20 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/atoms/atom_prefs.h"
++
++#include <string>
++
++#include "components/pref_registry/pref_registry_syncable.h"
++
++namespace oxygen::atoms {
++
++void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
++  registry->RegisterListPref(kDisabledAtoms);
++  registry->RegisterDictionaryPref(kApprovals);
++  registry->RegisterDictionaryPref(kDeveloperMode);
++  registry->RegisterStringPref(kDeviceKey, std::string());
++}
++
++}  // namespace oxygen::atoms
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/generate_builtin_atoms.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python3
++# Copyright 2026 The Oxygen Browser Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++"""Compiles the Atoms that come with Oxygen into the browser.
++
++Writes a C++ file with the bytes of every file and its SHA-256, so that the Atoms
++live in chrome.dll and can't be changed through files next to it.
++
++  generate_builtin_atoms.py --root DIR --out FILE FILE...
++"""
++
++import argparse
++import hashlib
++from pathlib import Path
++
++
++def main() -> None:
++    parser = argparse.ArgumentParser()
++    parser.add_argument("--root", required=True, type=Path)
++    parser.add_argument("--out", required=True, type=Path)
++    parser.add_argument("files", nargs="+", type=Path)
++    args = parser.parse_args()
++
++    arrays, entries = [], []
++    for index, file in enumerate(sorted(args.files)):
++        atom, path = file.resolve().relative_to(args.root.resolve()).as_posix().split("/", 1)
++        data = file.read_bytes()
++        rows = [", ".join(f"0x{byte:02x}" for byte in data[i:i + 16])
++                for i in range(0, len(data), 16)]
++        arrays.append(f"constexpr uint8_t kFile{index}[] = {{\n    " +
++                      ",\n    ".join(rows) + "};")
++        entries.append(f'    {{"{atom}", "{path}", kFile{index}, '
++                       f'"{hashlib.sha256(data).hexdigest().upper()}"}},')
++
++    args.out.write_text(f"""// Generated by generate_builtin_atoms.py. Do not edit.
++
++#include "chrome/browser/oxygen/atoms/builtin_atoms.h"
++
++namespace oxygen::atoms {{
++
++namespace {{
++
++{chr(10).join(arrays)}
++
++constexpr BuiltinAtomFile kFiles[] = {{
++{chr(10).join(entries)}
++}};
++
++}}  // namespace
++
++base::span<const BuiltinAtomFile> GetBuiltinAtomFiles() {{
++  return kFiles;
++}}
++
++}}  // namespace oxygen::atoms
++""", encoding="utf-8", newline="\n")
++
++
++if __name__ == "__main__":
++    main()
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_manifest_unittest.cc
+@@ -0,0 +1,113 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/atoms/atom_manifest.h"
++
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace oxygen::atoms {
++namespace {
++
++constexpr char kValid[] = R"({
++  "format": 1, "id": "dark-pages", "name": "Dark pages", "version": "1.2.0",
++  "scripts": [{"file": "js/dark.js", "sites": ["example.com", "*"],
++               "world": "main", "run_at": "document_start", "all_frames": true}],
++  "styles": [{"file": "dark.css", "sites": ["news.example.org"]}]
++})";
++
++TEST(AtomManifestTest, ReadsAValidManifest) {
++  auto manifest = ParseManifest(kValid, Trust::kThirdParty);
++  ASSERT_TRUE(manifest.has_value()) << manifest.error();
++  EXPECT_EQ(manifest->id, "dark-pages");
++  ASSERT_EQ(manifest->scripts.size(), 1u);
++  EXPECT_EQ(manifest->scripts[0].world, World::kMain);
++  EXPECT_EQ(manifest->scripts[0].run_at, RunAt::kDocumentStart);
++  EXPECT_TRUE(manifest->scripts[0].all_frames);
++  EXPECT_EQ(manifest->styles[0].sites[0], "news.example.org");
++  EXPECT_FALSE(manifest->styles[0].all_frames);
++  EXPECT_EQ(manifest->GetFiles(), (std::set<std::string>{"js/dark.js", "dark.css"}));
++  EXPECT_TRUE(manifest->RunsOnAllSites());
++  EXPECT_TRUE(manifest->UsesMainWorld());
++}
++
++TEST(AtomManifestTest, DefaultsAreTheSafeOnes) {
++  auto manifest = ParseManifest(
++      R"({"format": 1, "id": "abc", "name": "A", "version": "1",
++          "scripts": [{"file": "a.js", "sites": ["a.example"]}]})",
++      Trust::kThirdParty);
++  ASSERT_TRUE(manifest.has_value()) << manifest.error();
++  EXPECT_EQ(manifest->scripts[0].world, World::kIsolated);
++  EXPECT_EQ(manifest->scripts[0].run_at, RunAt::kDocumentIdle);
++  EXPECT_FALSE(manifest->scripts[0].all_frames);
++  EXPECT_FALSE(manifest->RunsOnAllSites());
++}
++
++TEST(AtomManifestTest, RejectsWhatIsWrong) {
++  for (const char* json : {
++           "", "[]", R"({"format": 2})",
++           // Unknown keys, also in entries.
++           R"({"format": 1, "id": "abc", "name": "A", "version": "1", "x": 1,
++               "styles": [{"file": "a.css", "sites": ["a.example"]}]})",
++           R"({"format": 1, "id": "abc", "name": "A", "version": "1",
++               "styles": [{"file": "a.css", "sites": ["a.example"], "x": 1}]})",
++           // Bad ids, versions and names.
++           R"({"format": 1, "id": "AB", "name": "A", "version": "1",
++               "styles": [{"file": "a.css", "sites": ["a.example"]}]})",
++           R"({"format": 1, "id": "abc", "name": "A", "version": "1.x",
++               "styles": [{"file": "a.css", "sites": ["a.example"]}]})",
++           R"({"format": 1, "id": "abc", "name": "", "version": "1",
++               "styles": [{"file": "a.css", "sites": ["a.example"]}]})",
++           // Paths that leave the Atom, and files of the wrong type.
++           R"({"format": 1, "id": "abc", "name": "A", "version": "1",
++               "scripts": [{"file": "../a.js", "sites": ["a.example"]}]})",
++           R"({"format": 1, "id": "abc", "name": "A", "version": "1",
++               "scripts": [{"file": "a.css", "sites": ["a.example"]}]})",
++           R"({"format": 1, "id": "abc", "name": "A", "version": "1",
++               "scripts": [{"file": "a.exe", "sites": ["a.example"]}]})",
++           // Bad sites and values.
++           R"({"format": 1, "id": "abc", "name": "A", "version": "1",
++               "scripts": [{"file": "a.js", "sites": ["*.example.com"]}]})",
++           R"({"format": 1, "id": "abc", "name": "A", "version": "1",
++               "scripts": [{"file": "a.js", "sites": []}]})",
++           R"({"format": 1, "id": "abc", "name": "A", "version": "1",
++               "scripts": [{"file": "a.js", "sites": ["a.example"], "world": "x"}]})",
++           // Nothing to run.
++           R"({"format": 1, "id": "abc", "name": "A", "version": "1"})",
++       }) {
++    EXPECT_FALSE(ParseManifest(json, Trust::kOfficial).has_value()) << json;
++  }
++}
++
++TEST(AtomManifestTest, OnlyOfficialAtomsUseOxygenFeatures) {
++  constexpr char kJson[] = R"({
++    "format": 1, "id": "abc", "name": "A", "version": "1",
++    "protection": "ad_blocking", "hidden": true,
++    "styles": [{"file": "a.css", "sites": ["a.example"]}]})";
++  auto official = ParseManifest(kJson, Trust::kOfficial);
++  ASSERT_TRUE(official.has_value()) << official.error();
++  EXPECT_EQ(official->protection, Protection::kAdBlocking);
++  EXPECT_TRUE(official->hidden);
++  EXPECT_FALSE(ParseManifest(kJson, Trust::kThirdParty).has_value());
++}
++
++TEST(AtomManifestTest, ChecksSitesAndPaths) {
++  EXPECT_TRUE(IsValidSite("*"));
++  EXPECT_TRUE(IsValidSite("youtube.com"));
++  EXPECT_TRUE(IsValidSite("a-b.co.uk"));
++  EXPECT_FALSE(IsValidSite("localhost"));
++  EXPECT_FALSE(IsValidSite("Example.com"));
++  EXPECT_FALSE(IsValidSite("-a.com"));
++  EXPECT_FALSE(IsValidSite("a..com"));
++  EXPECT_FALSE(IsValidSite("a.com/path"));
++  EXPECT_TRUE(IsValidFilePath("page.js"));
++  EXPECT_TRUE(IsValidFilePath("styles/dark_mode-2.css"));
++  EXPECT_FALSE(IsValidFilePath("/page.js"));
++  EXPECT_FALSE(IsValidFilePath("a/../page.js"));
++  EXPECT_FALSE(IsValidFilePath("a\\page.js"));
++  EXPECT_FALSE(IsValidFilePath("page.js.exe"));
++  EXPECT_FALSE(IsValidFilePath(".js"));
++}
++
++}  // namespace
++}  // namespace oxygen::atoms
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_package_unittest.cc
+@@ -0,0 +1,176 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/atoms/atom_package.h"
++
++#include "base/base64.h"
++#include "base/functional/bind.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/test/task_environment.h"
++#include "chrome/browser/oxygen/atoms/atom_prefs.h"
++#include "chrome/browser/oxygen/atoms/atom_service.h"
++#include "chrome/browser/oxygen/atoms/builtin_atoms.h"
++#include "chrome/browser/oxygen/privacy/oxygen_privacy_prefs.h"
++#include "components/pref_registry/pref_registry_syncable.h"
++#include "components/sync_preferences/testing_pref_service_syncable.h"
++#include "crypto/hash.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/boringssl/src/include/openssl/curve25519.h"
++#include "url/gurl.h"
++
++namespace oxygen::atoms {
++namespace {
++
++AtomPackage MakeSignedPackage(uint8_t private_key[64]) {
++  AtomPackage package;
++  package.manifest_json = R"({"format": 1})";
++  package.files = {{"a.js", "console.log(1)"}, {"b/c.css", "p{}"}};
++  ED25519_keypair(package.publisher_key.data(), private_key);
++  const std::string message = GetSignedMessage(ComputeDigest(package));
++  ED25519_sign(package.signature.data(),
++               reinterpret_cast<const uint8_t*>(message.data()), message.size(),
++               private_key);
++  return package;
++}
++
++TEST(AtomPackageTest, SignatureCoversEveryByte) {
++  uint8_t private_key[64];
++  const AtomPackage package = MakeSignedPackage(private_key);
++  EXPECT_TRUE(HasValidSignature(package));
++
++  AtomPackage changed = package;
++  changed.files["a.js"] += " ";
++  EXPECT_FALSE(HasValidSignature(changed));
++  changed = package;
++  changed.manifest_json += " ";
++  EXPECT_FALSE(HasValidSignature(changed));
++  changed = package;
++  changed.files.emplace("extra.js", "");
++  EXPECT_FALSE(HasValidSignature(changed));
++  changed = package;
++  changed.files.erase("b/c.css");
++  EXPECT_FALSE(HasValidSignature(changed));
++  // A file under another name.
++  changed = package;
++  changed.files.emplace("d.js", changed.files.at("a.js"));
++  changed.files.erase("a.js");
++  EXPECT_FALSE(HasValidSignature(changed));
++
++  // Another key can't take the signature over.
++  uint8_t other_private_key[64];
++  AtomPackage other = MakeSignedPackage(other_private_key);
++  other.signature = package.signature;
++  EXPECT_FALSE(HasValidSignature(other));
++}
++
++TEST(AtomPackageTest, ReadsAndRejectsFiles) {
++  uint8_t private_key[64];
++  const AtomPackage package = MakeSignedPackage(private_key);
++  const std::string file = base::StrCat(
++      {R"({"oxygen_atom": 1, "manifest": "{\"format\": 1}", "files": {"a.js": ")",
++       base::Base64Encode("console.log(1)"), R"(", "b/c.css": ")",
++       base::Base64Encode("p{}"), R"("}, "publisher_key": ")",
++       base::Base64Encode(package.publisher_key), R"(", "signature": ")",
++       base::Base64Encode(package.signature), R"("})"});
++  auto read = ParsePackage(file);
++  ASSERT_TRUE(read.has_value()) << read.error();
++  EXPECT_TRUE(HasValidSignature(*read));
++
++  for (const std::string& bad : {
++           std::string("{}"), std::string("not json"),
++           std::string(kMaxPackageSize + 1, ' '),
++           // A path that leaves the Atom.
++           base::StrCat({R"({"oxygen_atom": 1, "manifest": "", "files": {"../a.js": ""},)",
++                         R"("publisher_key": ")", base::Base64Encode(package.publisher_key),
++                         R"(", "signature": ")", base::Base64Encode(package.signature),
++                         R"("})"}),
++       }) {
++    EXPECT_FALSE(ParsePackage(bad).has_value()) << bad.substr(0, 80);
++  }
++}
++
++class AtomServiceTest : public testing::Test {
++ protected:
++  AtomServiceTest() {
++    RegisterProfilePrefs(prefs_.registry());
++    privacy::RegisterProfilePrefs(prefs_.registry());
++  }
++
++  static BuiltinAtomFile File(std::string_view atom, std::string_view path,
++                              std::string_view data) {
++    const auto bytes = base::as_byte_span(data);
++    return {atom, path, bytes,
++            // Built from the data, like generate_builtin_atoms.py does.
++            *new std::string(base::HexEncode(crypto::hash::Sha256(bytes)))};
++  }
++
++  base::test::TaskEnvironment task_environment_;
++  sync_preferences::TestingPrefServiceSyncable prefs_;
++};
++
++TEST_F(AtomServiceTest, RunsVerifiedBuiltinAtoms) {
++  const BuiltinAtomFile files[] = {
++      File("ads", "atom.json", R"({"format": 1, "id": "ads", "name": "Ads",
++          "version": "1", "protection": "ad_blocking", "hidden": true,
++          "scripts": [{"file": "a.js", "sites": ["a.example"]}]})"),
++      File("ads", "a.js", "1"),
++      File("tool", "atom.json", R"({"format": 1, "id": "tool", "name": "Tool",
++          "version": "1", "styles": [{"file": "t.css", "sites": ["*"]}]})"),
++      File("tool", "t.css", "p{}"),
++  };
++  AtomService service(prefs_, base::FilePath(), files, std::nullopt);
++  EXPECT_EQ(service.GetActiveAtoms().size(), 2u);
++  // Hidden Atoms are not listed.
++  ASSERT_EQ(service.GetAtoms().size(), 1u);
++  EXPECT_EQ(service.GetAtoms()[0].id, "tool");
++
++  int changes = 0;
++  auto subscription = service.AddObserver(base::BindRepeating([](int* n) { ++*n; },
++                                                              &changes));
++  EXPECT_TRUE(service.SetEnabled("tool", false));
++  EXPECT_FALSE(service.SetEnabled("ads", false));
++  EXPECT_FALSE(service.SetEnabled("unknown", false));
++  ASSERT_EQ(service.GetActiveAtoms().size(), 1u);
++  EXPECT_EQ(service.GetActiveAtoms()[0]->id, "ads");
++
++  // Ad blocking decides about the Atom that belongs to it, also on paused sites.
++  privacy::SetProtectionsEnabledForSite(prefs_, GURL("https://www.b.example/"), false);
++  EXPECT_EQ(service.GetActiveAtoms()[0]->paused_sites,
++            std::vector<std::string>{"b.example"});
++  privacy::SetProtectionEnabled(prefs_, privacy::Protection::kAdBlocking, false);
++  EXPECT_TRUE(service.GetActiveAtoms().empty());
++  EXPECT_GE(changes, 3);
++}
++
++TEST_F(AtomServiceTest, RefusesChangedOrIncompleteAtoms) {
++  BuiltinAtomFile changed = File("x", "x.js", "1");
++  changed.data = base::as_byte_span(std::string_view("2"));
++  const BuiltinAtomFile files[] = {
++      File("x", "atom.json", R"({"format": 1, "id": "xxx", "name": "X",
++          "version": "1", "scripts": [{"file": "x.js", "sites": ["*"]}]})"),
++      changed,
++      // A file that the manifest doesn't name.
++      File("y", "atom.json", R"({"format": 1, "id": "yyy", "name": "Y",
++          "version": "1", "scripts": [{"file": "y.js", "sites": ["*"]}]})"),
++      File("y", "y.js", "1"),
++      File("y", "extra.js", "1"),
++  };
++  AtomService service(prefs_, base::FilePath(), files, std::nullopt);
++  EXPECT_TRUE(service.GetActiveAtoms().empty());
++  for (const AtomInfo& info : service.GetAtoms()) {
++    EXPECT_FALSE(info.problem.empty());
++    EXPECT_FALSE(info.enabled);
++  }
++}
++
++TEST(AtomPackageTest, FingerprintsAreShortAndStable) {
++  std::array<uint8_t, 32> bytes = {};
++  bytes[0] = 0xAB;
++  EXPECT_EQ(FormatFingerprint(bytes),
++            "AB00 0000 0000 0000 0000 0000 0000 0000");
++}
++
++}  // namespace
++}  // namespace oxygen::atoms
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/builtin/youtube_ads/atom.json
+@@ -0,0 +1,25 @@
++{
++  "format": 1,
++  "id": "youtube-ads",
++  "name": "YouTube ad blocking",
++  "version": "1.0.0",
++  "description": "Part of Block ads: removes ads from YouTube videos, the home page and search.",
++  "protection": "ad_blocking",
++  "hidden": true,
++  "scripts": [
++    {
++      "file": "page.js",
++      "sites": ["youtube.com", "youtube-nocookie.com"],
++      "world": "main",
++      "run_at": "document_start",
++      "all_frames": true
++    }
++  ],
++  "styles": [
++    {
++      "file": "page.css",
++      "sites": ["youtube.com", "youtube-nocookie.com"],
++      "all_frames": true
++    }
++  ]
++}
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/builtin/youtube_ads/page.js
+@@ -0,0 +1,190 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Removes ads from YouTube. Runs in the page before YouTube's own scripts, so
++// that YouTube never learns about the ads: they are taken out of the data that
++// its servers send, before its player and its pages read it.
++(() => {
++  'use strict';
++
++  // Keys of a player response that schedule ads.
++  const AD_KEYS = ['adPlacements', 'adSlots', 'playerAds', 'adBreakHeartbeatParams'];
++
++  // Items of feeds, search results and side panels that are ads.
++  const AD_RENDERERS = new Set([
++    'adSlotRenderer', 'displayAdRenderer', 'promotedSparklesWebRenderer',
++    'promotedSparklesTextSearchRenderer', 'promotedVideoRenderer',
++    'compactPromotedVideoRenderer', 'searchPyvRenderer', 'inFeedAdLayoutRenderer',
++    'adActionInterstitialRenderer', 'statementBannerRenderer',
++    'brandVideoShelfRenderer', 'brandVideoSingletonRenderer', 'bannerPromoRenderer',
++    'merchandiseShelfRenderer', 'movieOfferModuleRenderer',
++  ]);
++  // Containers that only hold an ad when their content is one.
++  const WRAPPERS = ['richItemRenderer', 'richSectionRenderer'];
++
++  const MAX_DEPTH = 64;
++
++  function isAd(item) {
++    for (const key in item) {
++      if (AD_RENDERERS.has(key)) {
++        return true;
++      }
++    }
++    for (const wrapper of WRAPPERS) {
++      const content = item[wrapper] && item[wrapper].content;
++      if (content && typeof content === 'object') {
++        for (const key in content) {
++          if (AD_RENDERERS.has(key)) {
++            return true;
++          }
++        }
++      }
++    }
++    return false;
++  }
++
++  function clean(value, depth) {
++    if (depth > MAX_DEPTH || value === null || typeof value !== 'object') {
++      return;
++    }
++    if (Array.isArray(value)) {
++      for (let i = value.length - 1; i >= 0; i--) {
++        const item = value[i];
++        if (item !== null && typeof item === 'object' && !Array.isArray(item) &&
++            isAd(item)) {
++          value.splice(i, 1);
++        } else {
++          clean(item, depth + 1);
++        }
++      }
++      return;
++    }
++    for (const key of AD_KEYS) {
++      if (key in value) {
++        delete value[key];
++      }
++    }
++    for (const key in value) {
++      const child = value[key];
++      if (child !== null && typeof child === 'object') {
++        clean(child, depth + 1);
++      }
++    }
++  }
++
++  // Only data from YouTube's own servers is touched: every response of its API
++  // has a responseContext, and the page data has a playerResponse.
++  function looksLikeYouTubeData(value) {
++    if (value === null || typeof value !== 'object') {
++      return false;
++    }
++    if (Array.isArray(value)) {
++      return value.some(looksLikeYouTubeData);
++    }
++    return 'responseContext' in value || 'playerResponse' in value ||
++        AD_KEYS.some(key => key in value);
++  }
++
++  function cleanIfYouTubeData(value) {
++    if (looksLikeYouTubeData(value)) {
++      try {
++        clean(value, 0);
++      } catch {
++        // A frozen object or a getter that throws: leave it as it is.
++      }
++    }
++    return value;
++  }
++
++  // Replaced functions keep looking like the built-in ones.
++  const originals = new WeakMap();
++  const nativeToString = Function.prototype.toString;
++  function replace(owner, name, makeReplacement) {
++    const original = owner[name];
++    if (typeof original !== 'function') {
++      return;
++    }
++    const replacement = makeReplacement(original);
++    originals.set(replacement, original);
++    Object.defineProperty(replacement, 'name', {value: original.name});
++    Object.defineProperty(replacement, 'length', {value: original.length});
++    const descriptor = Object.getOwnPropertyDescriptor(owner, name);
++    Object.defineProperty(owner, name, {...descriptor, value: replacement});
++  }
++  replace(Function.prototype, 'toString', original => function toString() {
++    return original.call(originals.get(this) || this);
++  });
++  originals.set(Function.prototype.toString, nativeToString);
++
++  // Responses that YouTube reads as text and parses itself.
++  replace(JSON, 'parse', original => function parse(text, reviver) {
++    return cleanIfYouTubeData(original.call(this, text, reviver));
++  });
++  // Responses of fetch() that are parsed by the browser.
++  replace(Response.prototype, 'json', original => function json() {
++    return original.call(this).then(cleanIfYouTubeData);
++  });
++
++  // Data that the page itself carries, as in "var ytInitialPlayerResponse = {...}".
++  for (const name of ['ytInitialPlayerResponse', 'ytInitialData']) {
++    let stored;
++    Object.defineProperty(window, name, {
++      configurable: true,
++      enumerable: true,
++      get() {
++        return stored;
++      },
++      set(value) {
++        stored = cleanIfYouTubeData(value);
++      },
++    });
++  }
++
++  // If an ad plays anyway, it is skipped right away. YouTube marks its player
++  // with "ad-showing" while one plays.
++  function skipAd(player) {
++    const video = player.querySelector('video');
++    if (video && Number.isFinite(video.duration) && video.duration > 0) {
++      video.muted = true;
++      video.currentTime = video.duration;
++    }
++    for (const button of player.querySelectorAll(
++             '.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern')) {
++      button.click();
++    }
++  }
++
++  // YouTube's notice about ad blockers pauses the video. It is hidden by
++  // page.css; this lets the video go on.
++  function resumeAfterNotice() {
++    const notice = document.querySelector('ytd-enforcement-message-view-model');
++    if (!notice) {
++      return;
++    }
++    const dialog = notice.closest('tp-yt-paper-dialog');
++    if (dialog) {
++      dialog.remove();
++    }
++    const video = document.querySelector('.html5-video-player video');
++    if (video && video.paused && !video.ended) {
++      video.play().catch(() => {});
++    }
++  }
++
++  const observer = new MutationObserver(() => {
++    for (const player of document.querySelectorAll('.html5-video-player.ad-showing')) {
++      skipAd(player);
++    }
++    resumeAfterNotice();
++  });
++  function observe() {
++    observer.observe(document.documentElement,
++                     {subtree: true, childList: true, attributeFilter: ['class']});
++  }
++  if (document.documentElement) {
++    observe();
++  } else {
++    document.addEventListener('readystatechange', observe, {once: true});
++  }
++})();
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/builtin/youtube_ads/page.css
+@@ -0,0 +1,31 @@
++/* Copyright 2026 The Oxygen Browser Authors
++ * Use of this source code is governed by a BSD-style license that can be
++ * found in the LICENSE file. */
++
++/* What is left of ads that page.js removed from YouTube's data, and ads that
++ * come from elsewhere. */
++#masthead-ad,
++#player-ads,
++ytd-ad-slot-renderer,
++ytd-in-feed-ad-layout-renderer,
++ytd-banner-promo-renderer,
++ytd-statement-banner-renderer,
++ytd-promoted-sparkles-web-renderer,
++ytd-promoted-video-renderer,
++ytd-compact-promoted-video-renderer,
++ytd-display-ad-renderer,
++ytd-search-pyv-renderer,
++ytd-player-legacy-desktop-watch-ads-renderer,
++ytd-merch-shelf-renderer,
++ytd-rich-item-renderer:has(> #content > ytd-ad-slot-renderer),
++ytd-rich-section-renderer:has(ytd-statement-banner-renderer),
++ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"],
++tp-yt-paper-dialog:has(ytd-enforcement-message-view-model),
++.ytp-ad-module,
++.ytp-ad-overlay-container,
++.ytp-ad-image-overlay,
++ad-slot-renderer,
++ytm-promoted-sparkles-web-renderer,
++ytm-companion-ad-renderer {
++  display: none !important;
++}
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/builtin/reject_cookies/atom.json
+@@ -0,0 +1,16 @@
++{
++  "format": 1,
++  "id": "reject-cookies",
++  "name": "Reject cookie banners",
++  "version": "1.0.0",
++  "description": "Answers cookie banners with \"Reject all\" for you, so that sites only use the cookies they need.",
++  "scripts": [
++    {
++      "file": "reject.js",
++      "sites": ["*"],
++      "world": "main",
++      "run_at": "document_end",
++      "all_frames": true
++    }
++  ]
++}
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/builtin/reject_cookies/reject.js
+@@ -0,0 +1,197 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Rejects all optional cookies in cookie banners. Uses the interfaces of the
++// common consent tools where there are any, and otherwise clicks a button that
++// clearly rejects, in a banner that is clearly about cookies. It never accepts
++// anything.
++(() => {
++  'use strict';
++
++  // Gives up after this long, so that nothing is clicked later by surprise.
++  const GIVE_UP_AFTER_MS = 15000;
++
++  // Consent tools that can be told to reject through their own interface.
++  // Each returns true once it has rejected or has nothing to ask.
++  const TOOLS = [
++    // OneTrust
++    () => {
++      const tool = window.OneTrust;
++      if (!tool || typeof tool.RejectAll !== 'function') {
++        return false;
++      }
++      if (!(tool.IsAlertBoxClosed && tool.IsAlertBoxClosed())) {
++        tool.RejectAll();
++      }
++      return true;
++    },
++    // Cookiebot
++    () => {
++      const tool = window.Cookiebot;
++      if (!tool || typeof tool.submitCustomConsent !== 'function' ||
++          tool.hasResponse === undefined) {
++        return false;
++      }
++      if (!tool.hasResponse) {
++        tool.submitCustomConsent(false, false, false);
++      }
++      return true;
++    },
++    // Didomi
++    () => {
++      const tool = window.Didomi;
++      if (!tool || typeof tool.setUserDisagreeToAll !== 'function') {
++        return false;
++      }
++      if (tool.shouldConsentBeCollected && !tool.shouldConsentBeCollected()) {
++        return true;
++      }
++      if (tool.notice && tool.notice.isVisible && tool.notice.isVisible()) {
++        tool.setUserDisagreeToAll();
++        return true;
++      }
++      return false;
++    },
++    // Usercentrics
++    () => {
++      const tool = window.UC_UI;
++      if (!tool || typeof tool.denyAllConsents !== 'function' ||
++          !tool.isInitialized || !tool.isInitialized()) {
++        return false;
++      }
++      if (tool.isConsentRequired && tool.isConsentRequired()) {
++        tool.denyAllConsents().then(() => tool.closeCMP && tool.closeCMP());
++      }
++      return true;
++    },
++  ];
++
++  // Buttons of consent tools that only reject.
++  const REJECT_BUTTONS = [
++    '#onetrust-reject-all-handler',
++    '#CybotCookiebotDialogBodyButtonDecline',
++    '#didomi-notice-disagree-button',
++    '.didomi-continue-without-agreeing',
++    'button[data-testid="uc-deny-all-button"]',
++    '.fc-cta-do-not-consent',
++    'button.sp_choice_type_REJECT_ALL',
++    '.cky-btn-reject',
++    '.cmplz-deny',
++    '#truste-consent-required',
++    '.qc-cmp2-summary-buttons button[mode="secondary"]',
++    '[data-cookiebanner="accept_only_essential_button"]',
++    '#tarteaucitronAllDenied2',
++    '.osano-cm-denyAll',
++    '#cookiescript_reject',
++    '.iubenda-cs-reject-btn',
++    '.termly-styles-root button[data-tid="banner-decline"]',
++  ];
++
++  // What a button says when it rejects, in the languages of most users.
++  const REJECT_TEXT = new RegExp(
++      '^(' + [
++        'reject( all)?( cookies)?', 'decline( all)?( cookies)?',
++        'refuse( all)?', 'deny( all)?',
++        '(use |allow )?(only|strictly) (necessary|essential|required)( cookies)?( only)?',
++        '(necessary|essential) cookies only', 'continue without (accepting|agreeing)',
++        'do not consent', 'disagree',
++        'hylkää( kaikki)?', 'vain välttämättömät', 'kieltäydy',
++        'alle ablehnen', 'ablehnen', 'nur (notwendige|erforderliche)( cookies)?',
++        'tout refuser', 'refuser( tout)?', 'continuer sans accepter',
++        'rechazar( todo| todas)?', 'rifiuta( tutto| tutti)?',
++        'alles weigeren', 'weigeren', 'alleen noodzakelijke',
++        'odrzuć( wszystkie)?', 'rejeitar( tudo)?', 'recusar( tudo)?',
++        'avvisa alla', 'afvis alle', 'avvis alle', 'neka alla',
++        'отклонить( все)?', 'odmítnout( vše)?', 'reddet', 'tümünü reddet',
++      ].join('|') + ')$',
++      'i');
++
++  // Words of the containers that are cookie banners.
++  const BANNER_WORDS = /cookie|consent|gdpr|cmp|privacy|evidon|truste|usercentrics/i;
++
++  function isVisible(element) {
++    const box = element.getBoundingClientRect();
++    return box.width > 0 && box.height > 0 &&
++        getComputedStyle(element).visibility !== 'hidden';
++  }
++
++  function isInBanner(element) {
++    for (let node = element; node && node !== document.body; node = node.parentElement) {
++      const words = `${node.id} ${node.className && node.className.baseVal === undefined ?
++          node.className : ''} ${node.getAttribute('aria-label') || ''}`;
++      if (BANNER_WORDS.test(words)) {
++        return true;
++      }
++    }
++    // A frame of a consent tool, served from a host of its own. The address of a
++    // top-level page doesn't count: its privacy policy is no cookie banner.
++    return window !== top && BANNER_WORDS.test(location.hostname);
++  }
++
++  // A link only counts if it doesn't go to another page.
++  function staysOnPage(element) {
++    if (element.tagName !== 'A') {
++      return true;
++    }
++    const href = element.getAttribute('href');
++    return !href || href === '#' || href.startsWith('javascript:');
++  }
++
++  function clickRejectButton() {
++    for (const selector of REJECT_BUTTONS) {
++      const button = document.querySelector(selector);
++      if (button && isVisible(button)) {
++        button.click();
++        return true;
++      }
++    }
++    for (const button of document.querySelectorAll(
++             'button, [role="button"], input[type="button"], input[type="submit"], a')) {
++      const text = (button.value || button.textContent || '').trim().replace(/\s+/g, ' ');
++      if (text.length <= 60 && REJECT_TEXT.test(text) && isVisible(button) &&
++          staysOnPage(button) && isInBanner(button)) {
++        button.click();
++        return true;
++      }
++    }
++    return false;
++  }
++
++  function tryToReject() {
++    for (const tool of TOOLS) {
++      try {
++        if (tool()) {
++          return true;
++        }
++      } catch {
++        // The tool changed; the buttons may still work.
++      }
++    }
++    return clickRejectButton();
++  }
++
++  if (tryToReject()) {
++    return;
++  }
++  let pending = false;
++  const observer = new MutationObserver(() => {
++    if (pending) {
++      return;
++    }
++    pending = true;
++    // Banners often appear in several steps.
++    setTimeout(() => {
++      pending = false;
++      if (tryToReject()) {
++        stop();
++      }
++    }, 250);
++  });
++  const timer = setTimeout(stop, GIVE_UP_AFTER_MS);
++  function stop() {
++    observer.disconnect();
++    clearTimeout(timer);
++  }
++  observer.observe(document.documentElement, {subtree: true, childList: true});
++})();
+--- a/chrome/browser/prefs/BUILD.gn
++++ b/chrome/browser/prefs/BUILD.gn
+@@ -73,6 +73,7 @@
+     "//chrome/browser/context_hub",
+     "//chrome/browser/devtools",
+     "//chrome/browser/engagement",
++    "//chrome/browser/oxygen/atoms:core",
+     "//chrome/browser/oxygen/privacy",
+     "//chrome/browser/external_protocol",
+     "//chrome/browser/first_run",
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_approvals.h
+@@ -0,0 +1,76 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_ATOMS_ATOM_APPROVALS_H_
++#define CHROME_BROWSER_OXYGEN_ATOMS_ATOM_APPROVALS_H_
++
++#include <stdint.h>
++
++#include <array>
++#include <optional>
++#include <string>
++
++#include "base/files/file_path.h"
++#include "base/memory/raw_ref.h"
++#include "chrome/browser/oxygen/atoms/atom_package.h"
++
++class PrefService;
++
++namespace oxygen::atoms {
++
++// A key that only this Windows account on this PC can use: random bytes in the
++// profile, encrypted with DPAPI. Approvals carry a MAC made with it, so that
++// editing the profile's files can't approve an Atom or switch developer mode on.
++using DeviceKey = std::array<uint8_t, 32>;
++
++// Returns the key of the profile, and makes one if there is none. nullopt if
++// Windows refuses to decrypt it, for example in a copy of the profile on
++// another PC: then nothing that was approved there counts.
++std::optional<DeviceKey> LoadOrCreateDeviceKey(PrefService& prefs);
++
++// The user's decision to run an Atom from outside Oxygen.
++struct Approval {
++  enum class Kind {
++    // A signed .oxatom file that the user picked.
++    kPackage,
++    // A folder in developer mode, without a signature.
++    kFolder,
++  };
++
++  Kind kind = Kind::kPackage;
++  std::string id;
++  // Unset for folders.
++  PublicKey publisher_key = {};
++  // Of exactly the content that the user saw.
++  Digest digest = {};
++  // Only for folders.
++  base::FilePath folder;
++};
++
++// Reads and writes approvals in the profile, each with its MAC. An approval
++// whose MAC doesn't fit doesn't exist.
++class ApprovalStore {
++ public:
++  ApprovalStore(PrefService& prefs, const DeviceKey& key);
++  ApprovalStore(const ApprovalStore&) = delete;
++  ApprovalStore& operator=(const ApprovalStore&) = delete;
++  ~ApprovalStore();
++
++  std::optional<Approval> Get(const std::string& id) const;
++  void Set(const Approval& approval);
++  void Remove(const std::string& id);
++
++  bool IsDeveloperModeOn() const;
++  void SetDeveloperMode(bool on);
++
++ private:
++  std::string Mac(std::string_view text) const;
++
++  const raw_ref<PrefService> prefs_;
++  const DeviceKey key_;
++};
++
++}  // namespace oxygen::atoms
++
++#endif  // CHROME_BROWSER_OXYGEN_ATOMS_ATOM_APPROVALS_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_approvals.cc
+@@ -0,0 +1,185 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/atoms/atom_approvals.h"
++
++#include <vector>
++
++#include "base/base64.h"
++#include "base/containers/span.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/values.h"
++#include "build/build_config.h"
++#include "chrome/browser/oxygen/atoms/atom_prefs.h"
++#include "components/prefs/pref_service.h"
++#include "components/prefs/scoped_user_pref_update.h"
++#include "crypto/hmac.h"
++#include "crypto/random.h"
++
++#if BUILDFLAG(IS_WIN)
++#include <windows.h>
++
++#include <dpapi.h>
++#endif
++
++namespace oxygen::atoms {
++
++namespace {
++
++constexpr char kKind[] = "kind";
++constexpr char kKey[] = "key";
++constexpr char kDigest[] = "digest";
++constexpr char kFolder[] = "folder";
++constexpr char kMac[] = "mac";
++constexpr char kOn[] = "on";
++constexpr char kDeveloperModeText[] = "oxygen-atom-developer-mode/1\non";
++
++#if BUILDFLAG(IS_WIN)
++std::optional<std::vector<uint8_t>> Protect(base::span<const uint8_t> data,
++                                            bool encrypt) {
++  DATA_BLOB input = {static_cast<DWORD>(data.size()),
++                     const_cast<BYTE*>(data.data())};
++  DATA_BLOB output = {};
++  const BOOL ok =
++      encrypt ? ::CryptProtectData(&input, L"Oxygen Atoms", nullptr, nullptr,
++                                   nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output)
++              : ::CryptUnprotectData(&input, nullptr, nullptr, nullptr, nullptr,
++                                     CRYPTPROTECT_UI_FORBIDDEN, &output);
++  if (!ok) {
++    return std::nullopt;
++  }
++  // SAFETY: Windows returns a buffer of cbData bytes.
++  std::vector<uint8_t> result(output.pbData, UNSAFE_BUFFERS(output.pbData + output.cbData));
++  ::SecureZeroMemory(output.pbData, output.cbData);
++  ::LocalFree(output.pbData);
++  return result;
++}
++#endif
++
++std::string ApprovalText(const Approval& approval) {
++  return base::StrCat(
++      {"oxygen-atom-approval/1\n", approval.id, "\n",
++       approval.kind == Approval::Kind::kPackage ? "package" : "folder", "\n",
++       base::HexEncode(approval.publisher_key), "\n",
++       base::HexEncode(approval.digest), "\n",
++       base::WideToUTF8(approval.folder.value())});
++}
++
++template <size_t N>
++std::optional<std::array<uint8_t, N>> FromHex(const std::string* hex) {
++  std::array<uint8_t, N> result;
++  if (!hex || !base::HexStringToSpan(*hex, result)) {
++    return std::nullopt;
++  }
++  return result;
++}
++
++}  // namespace
++
++std::optional<DeviceKey> LoadOrCreateDeviceKey(PrefService& prefs) {
++#if BUILDFLAG(IS_WIN)
++  if (std::optional<std::vector<uint8_t>> stored =
++          base::Base64Decode(prefs.GetString(kDeviceKey));
++      stored && !stored->empty()) {
++    std::optional<std::vector<uint8_t>> key = Protect(*stored, /*encrypt=*/false);
++    if (!key || key->size() != sizeof(DeviceKey)) {
++      return std::nullopt;
++    }
++    DeviceKey result;
++    base::span(result).copy_from(*key);
++    return result;
++  }
++  DeviceKey key = crypto::RandBytesAsArray<sizeof(DeviceKey)>();
++  std::optional<std::vector<uint8_t>> encrypted = Protect(key, /*encrypt=*/true);
++  if (!encrypted) {
++    return std::nullopt;
++  }
++  prefs.SetString(kDeviceKey, base::Base64Encode(*encrypted));
++  return key;
++#else
++  // Oxygen is for Windows. Elsewhere approvals last one session.
++  static const DeviceKey key = crypto::RandBytesAsArray<sizeof(DeviceKey)>();
++  return key;
++#endif
++}
++
++ApprovalStore::ApprovalStore(PrefService& prefs, const DeviceKey& key)
++    : prefs_(prefs), key_(key) {}
++
++ApprovalStore::~ApprovalStore() = default;
++
++std::string ApprovalStore::Mac(std::string_view text) const {
++  return base::HexEncode(crypto::hmac::SignSha256(key_, base::as_byte_span(text)));
++}
++
++std::optional<Approval> ApprovalStore::Get(const std::string& id) const {
++  const base::DictValue* record = prefs_->GetDict(kApprovals).FindDict(id);
++  if (!record) {
++    return std::nullopt;
++  }
++  Approval approval;
++  approval.id = id;
++  const std::string* kind = record->FindString(kKind);
++  if (!kind || (*kind != "package" && *kind != "folder")) {
++    return std::nullopt;
++  }
++  approval.kind =
++      *kind == "package" ? Approval::Kind::kPackage : Approval::Kind::kFolder;
++  const auto publisher_key = FromHex<32>(record->FindString(kKey));
++  const auto digest = FromHex<32>(record->FindString(kDigest));
++  const std::string* folder = record->FindString(kFolder);
++  const std::string* mac = record->FindString(kMac);
++  if (!publisher_key || !digest || !folder || !mac) {
++    return std::nullopt;
++  }
++  approval.publisher_key = *publisher_key;
++  approval.digest = *digest;
++  approval.folder = base::FilePath(base::UTF8ToWide(*folder));
++  // Compared in constant time, like any MAC.
++  std::array<uint8_t, 32> mac_bytes;
++  if (!base::HexStringToSpan(*mac, mac_bytes) ||
++      !crypto::hmac::VerifySha256(
++          key_, base::as_byte_span(ApprovalText(approval)), mac_bytes)) {
++    return std::nullopt;
++  }
++  return approval;
++}
++
++void ApprovalStore::Set(const Approval& approval) {
++  base::DictValue record;
++  record.Set(kKind, approval.kind == Approval::Kind::kPackage ? "package" : "folder");
++  record.Set(kKey, base::HexEncode(approval.publisher_key));
++  record.Set(kDigest, base::HexEncode(approval.digest));
++  record.Set(kFolder, base::WideToUTF8(approval.folder.value()));
++  record.Set(kMac, Mac(ApprovalText(approval)));
++  ScopedDictPrefUpdate(&*prefs_, kApprovals)->Set(approval.id, std::move(record));
++}
++
++void ApprovalStore::Remove(const std::string& id) {
++  ScopedDictPrefUpdate(&*prefs_, kApprovals)->Remove(id);
++}
++
++bool ApprovalStore::IsDeveloperModeOn() const {
++  const base::DictValue& record = prefs_->GetDict(kDeveloperMode);
++  const std::string* mac = record.FindString(kMac);
++  std::array<uint8_t, 32> mac_bytes;
++  return record.FindBool(kOn).value_or(false) && mac &&
++         base::HexStringToSpan(*mac, mac_bytes) &&
++         crypto::hmac::VerifySha256(
++             key_, base::as_byte_span(std::string_view(kDeveloperModeText)),
++             mac_bytes);
++}
++
++void ApprovalStore::SetDeveloperMode(bool on) {
++  base::DictValue record;
++  record.Set(kOn, on);
++  if (on) {
++    record.Set(kMac, Mac(kDeveloperModeText));
++  }
++  prefs_->SetDict(kDeveloperMode, std::move(record));
++}
++
++}  // namespace oxygen::atoms
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_approvals_unittest.cc
+@@ -0,0 +1,269 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/atoms/atom_approvals.h"
++
++#include <algorithm>
++
++#include "base/base64.h"
++#include "base/files/file_util.h"
++#include "base/files/scoped_temp_dir.h"
++#include "base/json/json_writer.h"
++#include "base/run_loop.h"
++#include "base/test/task_environment.h"
++#include "base/test/test_future.h"
++#include "base/values.h"
++#include "chrome/browser/oxygen/atoms/atom_files.h"
++#include "chrome/browser/oxygen/atoms/atom_prefs.h"
++#include "chrome/browser/oxygen/atoms/atom_service.h"
++#include "chrome/browser/oxygen/privacy/oxygen_privacy_prefs.h"
++#include "components/prefs/scoped_user_pref_update.h"
++#include "components/sync_preferences/testing_pref_service_syncable.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/boringssl/src/include/openssl/curve25519.h"
++
++namespace oxygen::atoms {
++namespace {
++
++constexpr DeviceKey kKey = {1, 2, 3};
++constexpr char kManifest[] = R"({"format": 1, "id": "dark-pages",
++    "name": "Dark pages", "version": "1.0",
++    "styles": [{"file": "dark.css", "sites": ["*"]}]})";
++
++// An .oxatom file as scripts/oxygen_atom.py writes it.
++std::string MakePackageFile(const std::string& css, uint8_t private_key[64],
++                            bool new_key = true) {
++  AtomPackage package;
++  package.manifest_json = kManifest;
++  package.files = {{"dark.css", css}};
++  if (new_key) {
++    ED25519_keypair(package.publisher_key.data(), private_key);
++  } else {
++    uint8_t seed[32];
++    std::copy_n(private_key, 32, seed);
++    ED25519_keypair_from_seed(package.publisher_key.data(), private_key, seed);
++  }
++  const std::string message = GetSignedMessage(ComputeDigest(package));
++  ED25519_sign(package.signature.data(),
++               reinterpret_cast<const uint8_t*>(message.data()), message.size(),
++               private_key);
++  base::DictValue files;
++  files.Set("dark.css", base::Base64Encode(css));
++  base::DictValue root;
++  root.Set("oxygen_atom", 1);
++  root.Set("manifest", kManifest);
++  root.Set("files", std::move(files));
++  root.Set("publisher_key", base::Base64Encode(package.publisher_key));
++  root.Set("signature", base::Base64Encode(package.signature));
++  return *base::WriteJson(root);
++}
++
++class AtomApprovalsTest : public testing::Test {
++ protected:
++  AtomApprovalsTest() {
++    RegisterProfilePrefs(prefs_.registry());
++    privacy::RegisterProfilePrefs(prefs_.registry());
++    EXPECT_TRUE(dir_.CreateUniqueTempDir());
++    atoms_dir_ = dir_.GetPath().AppendASCII("Oxygen Atoms");
++  }
++
++  std::unique_ptr<AtomService> MakeService(
++      std::optional<DeviceKey> key = kKey) {
++    auto service = std::make_unique<AtomService>(
++        prefs_, atoms_dir_, base::span<const BuiltinAtomFile>(), key);
++    Load(*service);
++    return service;
++  }
++
++  void Load(AtomService& service) {
++    base::test::TestFuture<void> loaded;
++    service.LoadFromDisk(loaded.GetCallback());
++    ASSERT_TRUE(loaded.Wait());
++  }
++
++  base::FilePath WriteFile(const std::string& name, const std::string& data) {
++    const base::FilePath path = dir_.GetPath().AppendASCII(name);
++    EXPECT_TRUE(base::WriteFile(path, data));
++    return path;
++  }
++
++  std::string Install(AtomService& service, const base::FilePath& file) {
++    base::test::TestFuture<base::expected<PendingAtom, std::string>> inspected;
++    service.InspectPackage(file, inspected.GetCallback());
++    if (!inspected.Get().has_value()) {
++      return inspected.Get().error();
++    }
++    base::test::TestFuture<std::string> approved;
++    service.Approve(inspected.Get()->token, approved.GetCallback());
++    return approved.Get();
++  }
++
++  std::optional<AtomInfo> Find(AtomService& service, const std::string& id) {
++    for (const AtomInfo& info : service.GetAtoms()) {
++      if (info.id == id) {
++        return info;
++      }
++    }
++    return std::nullopt;
++  }
++
++  base::test::TaskEnvironment task_environment_;
++  sync_preferences::TestingPrefServiceSyncable prefs_;
++  base::ScopedTempDir dir_;
++  base::FilePath atoms_dir_;
++};
++
++TEST_F(AtomApprovalsTest, ApprovalsNeedTheirMac) {
++  ApprovalStore store(prefs_, kKey);
++  Approval approval;
++  approval.id = "dark-pages";
++  approval.digest = {9};
++  store.Set(approval);
++  ASSERT_TRUE(store.Get("dark-pages"));
++  EXPECT_EQ(store.Get("dark-pages")->digest, approval.digest);
++
++  // Another key, as on another PC or with a forged record.
++  EXPECT_FALSE(ApprovalStore(prefs_, DeviceKey{7}).Get("dark-pages"));
++  // An edited digest.
++  ScopedDictPrefUpdate(&prefs_, kApprovals)
++      ->FindDict("dark-pages")
++      ->Set("digest", std::string(64, 'A'));
++  EXPECT_FALSE(store.Get("dark-pages"));
++}
++
++TEST_F(AtomApprovalsTest, DeveloperModeNeedsItsMac) {
++  ApprovalStore store(prefs_, kKey);
++  EXPECT_FALSE(store.IsDeveloperModeOn());
++  base::DictValue forged;
++  forged.Set("on", true);
++  forged.Set("mac", std::string(64, '0'));
++  prefs_.SetDict(kDeveloperMode, std::move(forged));
++  EXPECT_FALSE(store.IsDeveloperModeOn());
++  store.SetDeveloperMode(true);
++  EXPECT_TRUE(store.IsDeveloperModeOn());
++  EXPECT_FALSE(ApprovalStore(prefs_, DeviceKey{7}).IsDeveloperModeOn());
++  store.SetDeveloperMode(false);
++  EXPECT_FALSE(store.IsDeveloperModeOn());
++}
++
++TEST_F(AtomApprovalsTest, InstalledAtomsRunUntilChanged) {
++  auto service = MakeService();
++  uint8_t private_key[64];
++  EXPECT_EQ(Install(*service, WriteFile("a.oxatom",
++                                        MakePackageFile("body{}", private_key))),
++            "");
++  ASSERT_EQ(service->GetActiveAtoms().size(), 1u);
++  EXPECT_EQ(service->GetActiveAtoms()[0]->styles[0]->css, "body{}");
++  // Never in incognito windows.
++  EXPECT_TRUE(service->GetActiveAtoms(/*incognito=*/true).empty());
++  ASSERT_TRUE(Find(*service, "dark-pages"));
++  EXPECT_EQ(Find(*service, "dark-pages")->source, Source::kInstalled);
++  EXPECT_FALSE(Find(*service, "dark-pages")->publisher.empty());
++
++  // A new start finds it again.
++  service = MakeService();
++  EXPECT_EQ(service->GetActiveAtoms().size(), 1u);
++
++  // Another file with a valid signature of another key, written over it.
++  uint8_t other_key[64];
++  ASSERT_TRUE(base::WriteFile(
++      atoms_dir_.AppendASCII("dark-pages").Append(kInstalledFile),
++      MakePackageFile("body{color:red}", other_key)));
++  Load(*service);
++  EXPECT_TRUE(service->GetActiveAtoms().empty());
++  EXPECT_EQ(Find(*service, "dark-pages")->source, Source::kUnknown);
++  EXPECT_FALSE(Find(*service, "dark-pages")->problem.empty());
++
++  // Without the profile's key nothing from outside runs.
++  service = MakeService(std::nullopt);
++  EXPECT_TRUE(service->GetActiveAtoms().empty());
++}
++
++TEST_F(AtomApprovalsTest, DroppedFilesNeverRun) {
++  uint8_t private_key[64];
++  ASSERT_TRUE(base::CreateDirectory(atoms_dir_.AppendASCII("dark-pages")));
++  ASSERT_TRUE(base::WriteFile(
++      atoms_dir_.AppendASCII("dark-pages").Append(kInstalledFile),
++      MakePackageFile("body{}", private_key)));
++  auto service = MakeService();
++  EXPECT_TRUE(service->GetActiveAtoms().empty());
++  ASSERT_TRUE(Find(*service, "dark-pages"));
++  EXPECT_EQ(Find(*service, "dark-pages")->source, Source::kUnknown);
++  EXPECT_FALSE(service->SetEnabled("dark-pages", true));
++
++  // And can be removed.
++  base::test::TestFuture<void> removed;
++  service->Remove("dark-pages", removed.GetCallback());
++  ASSERT_TRUE(removed.Wait());
++  EXPECT_FALSE(base::PathExists(atoms_dir_.AppendASCII("dark-pages")));
++}
++
++TEST_F(AtomApprovalsTest, RefusesBadPackages) {
++  auto service = MakeService();
++  uint8_t private_key[64];
++  std::string file = MakePackageFile("body{}", private_key);
++  // Content that the signature doesn't cover.
++  const size_t css = file.find(base::Base64Encode("body{}"));
++  file.replace(css, 8, base::Base64Encode("body{}").substr(0, 4) + "AAAA");
++  EXPECT_NE(Install(*service, WriteFile("bad.oxatom", file)), "");
++  EXPECT_NE(Install(*service, WriteFile("junk.oxatom", "not an atom")), "");
++  EXPECT_TRUE(service->GetActiveAtoms().empty());
++}
++
++TEST_F(AtomApprovalsTest, UpdatesComeFromTheSamePublisher) {
++  auto service = MakeService();
++  uint8_t private_key[64];
++  ASSERT_EQ(Install(*service, WriteFile("a.oxatom",
++                                        MakePackageFile("p{}", private_key))),
++            "");
++  uint8_t other_key[64];
++  EXPECT_NE(Install(*service, WriteFile("b.oxatom",
++                                        MakePackageFile("q{}", other_key))),
++            "");
++  EXPECT_EQ(service->GetActiveAtoms()[0]->styles[0]->css, "p{}");
++  EXPECT_EQ(Install(*service,
++                    WriteFile("c.oxatom", MakePackageFile("r{}", private_key,
++                                                          /*new_key=*/false))),
++            "");
++  EXPECT_EQ(service->GetActiveAtoms()[0]->styles[0]->css, "r{}");
++}
++
++TEST_F(AtomApprovalsTest, FoldersNeedDeveloperModeAndReapproval) {
++  auto service = MakeService();
++  const base::FilePath folder = dir_.GetPath().AppendASCII("dev");
++  ASSERT_TRUE(base::CreateDirectory(folder));
++  ASSERT_TRUE(base::WriteFile(folder.AppendASCII("atom.json"), kManifest));
++  ASSERT_TRUE(base::WriteFile(folder.AppendASCII("dark.css"), "a{}"));
++
++  base::test::TestFuture<base::expected<PendingAtom, std::string>> refused;
++  service->InspectFolder(folder, refused.GetCallback());
++  EXPECT_FALSE(refused.Get().has_value());
++
++  ASSERT_TRUE(service->SetDeveloperMode(true));
++  base::test::TestFuture<base::expected<PendingAtom, std::string>> inspected;
++  service->InspectFolder(folder, inspected.GetCallback());
++  ASSERT_TRUE(inspected.Get().has_value()) << inspected.Get().error();
++  base::test::TestFuture<std::string> approved;
++  service->Approve(inspected.Get()->token, approved.GetCallback());
++  EXPECT_EQ(approved.Get(), "");
++  ASSERT_EQ(service->GetActiveAtoms().size(), 1u);
++
++  // A change stops the Atom until the developer reloads it.
++  ASSERT_TRUE(base::WriteFile(folder.AppendASCII("dark.css"), "b{}"));
++  Load(*service);
++  EXPECT_TRUE(service->GetActiveAtoms().empty());
++  base::test::TestFuture<std::string> reloaded;
++  service->Reload("dark-pages", reloaded.GetCallback());
++  EXPECT_EQ(reloaded.Get(), "");
++  ASSERT_EQ(service->GetActiveAtoms().size(), 1u);
++  EXPECT_EQ(service->GetActiveAtoms()[0]->styles[0]->css, "b{}");
++
++  // Switching developer mode off forgets the folders.
++  ASSERT_TRUE(service->SetDeveloperMode(false));
++  Load(*service);
++  EXPECT_TRUE(service->GetActiveAtoms().empty());
++}
++
++}  // namespace
++}  // namespace oxygen::atoms
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_files.h
+@@ -0,0 +1,52 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OXYGEN_ATOMS_ATOM_FILES_H_
++#define CHROME_BROWSER_OXYGEN_ATOMS_ATOM_FILES_H_
++
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/files/file_path.h"
++#include "base/types/expected.h"
++#include "chrome/browser/oxygen/atoms/atom_package.h"
++
++// Reading and writing Atoms on disk. Every function blocks, so they run on a
++// background sequence.
++namespace oxygen::atoms {
++
++// The name of an installed Atom's file in its folder below the profile's
++// "Oxygen Atoms" folder.
++inline constexpr base::FilePath::CharType kInstalledFile[] =
++    FILE_PATH_LITERAL("atom.oxatom");
++
++struct PackageFile {
++  AtomPackage package;
++  // The bytes as they were read, to be stored unchanged.
++  std::string contents;
++};
++
++// Reads a signed .oxatom file.
++base::expected<PackageFile, std::string> ReadPackageFile(
++    const base::FilePath& path);
++
++// Reads an unsigned Atom from a folder with an atom.json, for developer mode.
++// Only the files that the manifest names are read.
++base::expected<AtomPackage, std::string> ReadFolder(const base::FilePath& folder);
++
++// Every folder below atoms_dir, with what its .oxatom file holds.
++std::vector<std::pair<std::string, base::expected<PackageFile, std::string>>>
++ReadInstalled(const base::FilePath& atoms_dir);
++
++// Stores the file of an Atom, replacing an earlier version all at once.
++bool WriteInstalled(const base::FilePath& atoms_dir,
++                    const std::string& id,
++                    const std::string& contents);
++
++bool DeleteInstalled(const base::FilePath& atoms_dir, const std::string& folder);
++
++}  // namespace oxygen::atoms
++
++#endif  // CHROME_BROWSER_OXYGEN_ATOMS_ATOM_FILES_H_
+--- /dev/null
++++ b/chrome/browser/oxygen/atoms/atom_files.cc
+@@ -0,0 +1,101 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/oxygen/atoms/atom_files.h"
++
++#include "base/files/file_enumerator.h"
++#include "base/files/file_util.h"
++#include "base/files/important_file_writer.h"
++#include "base/strings/strcat.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/types/expected_macros.h"
++#include "chrome/browser/oxygen/atoms/atom_manifest.h"
++
++namespace oxygen::atoms {
++
++namespace {
++
++constexpr size_t kMaxInstalled = 200;
++
++// Folder names are Atom ids, so nothing else can be reached through them.
++bool IsSafeFolderName(const base::FilePath::StringType& name) {
++  return !name.empty() && name.size() <= 64 &&
++         std::ranges::all_of(name, [](auto c) {
++           return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
++         });
++}
++
++}  // namespace
++
++base::expected<PackageFile, std::string> ReadPackageFile(
++    const base::FilePath& path) {
++  PackageFile file;
++  if (!base::ReadFileToStringWithMaxSize(path, &file.contents, kMaxPackageSize)) {
++    return base::unexpected("The file can't be read, or is larger than 8 MB.");
++  }
++  ASSIGN_OR_RETURN(file.package, ParsePackage(file.contents));
++  return file;
++}
++
++base::expected<AtomPackage, std::string> ReadFolder(const base::FilePath& folder) {
++  AtomPackage package;
++  if (!base::ReadFileToStringWithMaxSize(
++          folder.AppendASCII(kManifestFile), &package.manifest_json, 64 * 1024)) {
++    return base::unexpected("The folder has no atom.json.");
++  }
++  ASSIGN_OR_RETURN(const AtomManifest manifest,
++                   ParseManifest(package.manifest_json, Trust::kThirdParty));
++  size_t total = package.manifest_json.size();
++  for (const std::string& path : manifest.GetFiles()) {
++    // The manifest only allows plain relative paths, see IsValidFilePath().
++    std::string contents;
++    if (!base::ReadFileToStringWithMaxSize(folder.AppendASCII(path), &contents,
++                                           kMaxPackageSize - total)) {
++      return base::unexpected(
++          base::StrCat({path, " can't be read, or the Atom is larger than 8 MB."}));
++    }
++    total += contents.size();
++    package.files.emplace(path, std::move(contents));
++  }
++  return package;
++}
++
++std::vector<std::pair<std::string, base::expected<PackageFile, std::string>>>
++ReadInstalled(const base::FilePath& atoms_dir) {
++  std::vector<std::pair<std::string, base::expected<PackageFile, std::string>>>
++      result;
++  base::FileEnumerator folders(atoms_dir, /*recursive=*/false,
++                               base::FileEnumerator::DIRECTORIES);
++  for (base::FilePath folder = folders.Next();
++       !folder.empty() && result.size() < kMaxInstalled; folder = folders.Next()) {
++    const base::FilePath::StringType name = folder.BaseName().value();
++    if (!IsSafeFolderName(name)) {
++      result.emplace_back(base::WideToUTF8(name),
++                          base::unexpected("The folder has an unusual name."));
++      continue;
++    }
++    result.emplace_back(base::WideToUTF8(name),
++                        ReadPackageFile(folder.Append(kInstalledFile)));
++  }
++  return result;
++}
++
++bool WriteInstalled(const base::FilePath& atoms_dir,
++                    const std::string& id,
++                    const std::string& contents) {
++  const base::FilePath folder = atoms_dir.AppendASCII(id);
++  return base::CreateDirectory(folder) &&
++         base::ImportantFileWriter::WriteFileAtomically(
++             folder.Append(kInstalledFile), contents);
++}
++
++bool DeleteInstalled(const base::FilePath& atoms_dir, const std::string& folder) {
++  const base::FilePath::StringType name = base::UTF8ToWide(folder);
++  if (!IsSafeFolderName(name)) {
++    return false;
++  }
++  return base::DeletePathRecursively(atoms_dir.Append(name));
++}
++
++}  // namespace oxygen::atoms
+--- /dev/null
++++ b/chrome/browser/ui/webui/oxygen_atoms/BUILD.gn
+@@ -0,0 +1,36 @@
++# Copyright 2026 The Oxygen Browser Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++import("//mojo/public/tools/bindings/mojom.gni")
++
++mojom("mojo_bindings") {
++  sources = [ "oxygen_atoms.mojom" ]
++  webui_module_path = "/"
++}
++
++source_set("oxygen_atoms") {
++  sources = [
++    "oxygen_atoms_page_handler.cc",
++    "oxygen_atoms_page_handler.h",
++    "oxygen_atoms_ui.cc",
++    "oxygen_atoms_ui.h",
++  ]
++  public_deps = [
++    ":mojo_bindings",
++    "//content/public/browser",
++    "//mojo/public/cpp/bindings",
++    "//ui/shell_dialogs",
++    "//ui/webui",
++  ]
++  deps = [
++    "//base",
++    "//chrome/browser/oxygen/atoms",
++    "//chrome/browser/profiles:profile",
++    "//chrome/browser/resources/oxygen_atoms:resources",
++    "//chrome/browser/ui/select_file_policy",
++    "//chrome/browser/ui:simple_message_box_headers",
++    "//chrome/browser/ui/webui:webui_util",
++    "//url",
++  ]
++}
+--- /dev/null
++++ b/chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms.mojom
+@@ -0,0 +1,58 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// The Atoms page, oxygen://atoms. The page can't allow an Atom: the browser asks
++// the user in a dialog of its own, outside the page.
++module oxygen_atoms.mojom;
++
++enum Source {
++  kBuiltIn,
++  kInstalled,
++  kDeveloper,
++  kUnknown,
++};
++
++struct Atom {
++  string id;
++  string name;
++  string version;
++  string description;
++  Source source;
++  bool enabled;
++  bool runs_on_all_sites;
++  bool uses_main_world;
++  array<string> sites;
++  string publisher;
++  string folder;
++  string problem;
++};
++
++struct State {
++  array<Atom> atoms;
++  bool developer_mode;
++};
++
++interface PageHandlerFactory {
++  CreatePageHandler(pending_remote<Page> page,
++                    pending_receiver<PageHandler> handler);
++};
++
++interface PageHandler {
++  GetState() => (State state);
++  SetEnabled(string id, bool enabled);
++  // Lets the user pick an .oxatom file, shows what it can do and asks whether
++  // to allow it. Answers with what happened, for the page to show.
++  InstallFromFile() => (string message);
++  // The same for a folder, in developer mode.
++  LoadFolder() => (string message);
++  Remove(string id) => ();
++  // Allows the current files of a developer Atom.
++  Reload(string id) => (string message);
++  // Asks the user before switching on.
++  SetDeveloperMode(bool on) => ();
++};
++
++interface Page {
++  StateChanged(State state);
++};
+--- /dev/null
++++ b/chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms_ui.h
+@@ -0,0 +1,49 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_WEBUI_OXYGEN_ATOMS_OXYGEN_ATOMS_UI_H_
++#define CHROME_BROWSER_UI_WEBUI_OXYGEN_ATOMS_OXYGEN_ATOMS_UI_H_
++
++#include <memory>
++
++#include "chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms.mojom.h"
++#include "content/public/browser/webui_config.h"
++#include "mojo/public/cpp/bindings/receiver.h"
++#include "ui/webui/mojo_web_ui_controller.h"
++
++// oxygen://atoms, which is chrome://atoms.
++inline constexpr char kChromeUIOxygenAtomsHost[] = "atoms";
++
++class OxygenAtomsPageHandler;
++class OxygenAtomsUI;
++
++class OxygenAtomsUIConfig : public content::DefaultWebUIConfig<OxygenAtomsUI> {
++ public:
++  OxygenAtomsUIConfig();
++};
++
++class OxygenAtomsUI : public ui::MojoWebUIController,
++                      public oxygen_atoms::mojom::PageHandlerFactory {
++ public:
++  explicit OxygenAtomsUI(content::WebUI* web_ui);
++  OxygenAtomsUI(const OxygenAtomsUI&) = delete;
++  OxygenAtomsUI& operator=(const OxygenAtomsUI&) = delete;
++  ~OxygenAtomsUI() override;
++
++  void BindInterface(
++      mojo::PendingReceiver<oxygen_atoms::mojom::PageHandlerFactory> receiver);
++
++ private:
++  // oxygen_atoms::mojom::PageHandlerFactory:
++  void CreatePageHandler(
++      mojo::PendingRemote<oxygen_atoms::mojom::Page> page,
++      mojo::PendingReceiver<oxygen_atoms::mojom::PageHandler> receiver) override;
++
++  std::unique_ptr<OxygenAtomsPageHandler> page_handler_;
++  mojo::Receiver<oxygen_atoms::mojom::PageHandlerFactory> factory_receiver_{this};
++
++  WEB_UI_CONTROLLER_TYPE_DECL();
++};
++
++#endif  // CHROME_BROWSER_UI_WEBUI_OXYGEN_ATOMS_OXYGEN_ATOMS_UI_H_
+--- /dev/null
++++ b/chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms_ui.cc
+@@ -0,0 +1,44 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms_ui.h"
++
++#include <utility>
++
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms_page_handler.h"
++#include "chrome/grit/oxygen_atoms_resources.h"
++#include "chrome/grit/oxygen_atoms_resources_map.h"
++#include "content/public/browser/web_ui.h"
++#include "content/public/browser/web_ui_data_source.h"
++#include "content/public/common/url_constants.h"
++#include "ui/webui/webui_util.h"
++
++OxygenAtomsUIConfig::OxygenAtomsUIConfig()
++    : DefaultWebUIConfig(content::kChromeUIScheme, kChromeUIOxygenAtomsHost) {}
++
++OxygenAtomsUI::OxygenAtomsUI(content::WebUI* web_ui)
++    : ui::MojoWebUIController(web_ui) {
++  content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
++      Profile::FromWebUI(web_ui), kChromeUIOxygenAtomsHost);
++  webui::SetupWebUIDataSource(source, kOxygenAtomsResources,
++                              IDR_OXYGEN_ATOMS_OXYGEN_ATOMS_HTML);
++}
++
++OxygenAtomsUI::~OxygenAtomsUI() = default;
++
++WEB_UI_CONTROLLER_TYPE_IMPL(OxygenAtomsUI)
++
++void OxygenAtomsUI::BindInterface(
++    mojo::PendingReceiver<oxygen_atoms::mojom::PageHandlerFactory> receiver) {
++  factory_receiver_.reset();
++  factory_receiver_.Bind(std::move(receiver));
++}
++
++void OxygenAtomsUI::CreatePageHandler(
++    mojo::PendingRemote<oxygen_atoms::mojom::Page> page,
++    mojo::PendingReceiver<oxygen_atoms::mojom::PageHandler> receiver) {
++  page_handler_ = std::make_unique<OxygenAtomsPageHandler>(
++      std::move(receiver), std::move(page), web_ui());
++}
+--- /dev/null
++++ b/chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms_page_handler.h
+@@ -0,0 +1,70 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_WEBUI_OXYGEN_ATOMS_OXYGEN_ATOMS_PAGE_HANDLER_H_
++#define CHROME_BROWSER_UI_WEBUI_OXYGEN_ATOMS_OXYGEN_ATOMS_PAGE_HANDLER_H_
++
++#include <string>
++
++#include "base/callback_list.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/types/expected.h"
++#include "chrome/browser/oxygen/atoms/atom_service.h"
++#include "chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms.mojom.h"
++#include "mojo/public/cpp/bindings/pending_receiver.h"
++#include "mojo/public/cpp/bindings/pending_remote.h"
++#include "mojo/public/cpp/bindings/receiver.h"
++#include "mojo/public/cpp/bindings/remote.h"
++#include "ui/shell_dialogs/select_file_dialog.h"
++
++namespace content {
++class WebUI;
++}
++
++class OxygenAtomsPageHandler : public oxygen_atoms::mojom::PageHandler,
++                               public ui::SelectFileDialog::Listener {
++ public:
++  OxygenAtomsPageHandler(
++      mojo::PendingReceiver<oxygen_atoms::mojom::PageHandler> receiver,
++      mojo::PendingRemote<oxygen_atoms::mojom::Page> page,
++      content::WebUI* web_ui);
++  OxygenAtomsPageHandler(const OxygenAtomsPageHandler&) = delete;
++  OxygenAtomsPageHandler& operator=(const OxygenAtomsPageHandler&) = delete;
++  ~OxygenAtomsPageHandler() override;
++
++  // oxygen_atoms::mojom::PageHandler:
++  void GetState(GetStateCallback callback) override;
++  void SetEnabled(const std::string& id, bool enabled) override;
++  void InstallFromFile(InstallFromFileCallback callback) override;
++  void LoadFolder(LoadFolderCallback callback) override;
++  void Remove(const std::string& id, RemoveCallback callback) override;
++  void Reload(const std::string& id, ReloadCallback callback) override;
++  void SetDeveloperMode(bool on, SetDeveloperModeCallback callback) override;
++
++ private:
++  // ui::SelectFileDialog::Listener:
++  void FileSelected(const ui::SelectedFileInfo& file, int index) override;
++  void FileSelectionCanceled() override;
++
++  void Choose(ui::SelectFileDialog::Type type,
++              base::OnceCallback<void(const std::string&)> callback);
++  void OnInspected(base::expected<oxygen::atoms::PendingAtom, std::string> pending);
++  void Finish(const std::string& message);
++  oxygen_atoms::mojom::StatePtr BuildState() const;
++  gfx::NativeWindow GetWindow() const;
++
++  const raw_ptr<content::WebUI> web_ui_;
++  const raw_ptr<oxygen::atoms::AtomService> service_;
++  base::CallbackListSubscription subscription_;
++  scoped_refptr<ui::SelectFileDialog> select_file_dialog_;
++  ui::SelectFileDialog::Type dialog_type_ = ui::SelectFileDialog::SELECT_NONE;
++  base::OnceCallback<void(const std::string&)> pending_callback_;
++  mojo::Receiver<oxygen_atoms::mojom::PageHandler> receiver_;
++  mojo::Remote<oxygen_atoms::mojom::Page> page_;
++  base::WeakPtrFactory<OxygenAtomsPageHandler> weak_factory_{this};
++};
++
++#endif  // CHROME_BROWSER_UI_WEBUI_OXYGEN_ATOMS_OXYGEN_ATOMS_PAGE_HANDLER_H_
+--- /dev/null
++++ b/chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms_page_handler.cc
+@@ -0,0 +1,254 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms_page_handler.h"
++
++#include <utility>
++#include <vector>
++
++#include "base/functional/bind.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/oxygen/atoms/atom_service_factory.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
++#include "chrome/browser/ui/simple_message_box.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_ui.h"
++#include "ui/shell_dialogs/selected_file_info.h"
++
++namespace {
++
++using oxygen::atoms::AtomInfo;
++using oxygen::atoms::PendingAtom;
++using oxygen::atoms::Source;
++
++oxygen_atoms::mojom::Source ToMojo(Source source) {
++  switch (source) {
++    case Source::kBuiltIn:
++      return oxygen_atoms::mojom::Source::kBuiltIn;
++    case Source::kInstalled:
++      return oxygen_atoms::mojom::Source::kInstalled;
++    case Source::kDeveloper:
++      return oxygen_atoms::mojom::Source::kDeveloper;
++    case Source::kUnknown:
++      return oxygen_atoms::mojom::Source::kUnknown;
++  }
++}
++
++oxygen_atoms::mojom::AtomPtr ToMojo(const AtomInfo& info) {
++  return oxygen_atoms::mojom::Atom::New(
++      info.id, info.name, info.version, info.description, ToMojo(info.source),
++      info.enabled, info.runs_on_all_sites, info.uses_main_world, info.sites,
++      info.publisher, base::WideToUTF8(info.folder.value()), info.problem);
++}
++
++// What the dialog says about an Atom before the user allows it. Written for
++// people, not developers: what it can do, and who made it.
++std::u16string DescribeForApproval(const PendingAtom& pending) {
++  const AtomInfo& info = pending.info;
++  std::string sites = info.runs_on_all_sites
++                          ? "every website"
++                          : base::JoinString(info.sites, ", ");
++  std::string text = base::StrCat(
++      {pending.replaces_version
++           ? base::StrCat({"This updates it from version ",
++                           *pending.replaces_version, " to ", info.version, ".\n\n"})
++           : "",
++       info.description.empty() ? "" : info.description + "\n\n",
++       "It runs on ", sites, ".\n",
++       info.uses_main_world
++           ? "It can see and change everything these pages do, including what "
++             "you type into them.\n"
++           : "It can read and change these pages.\n",
++       "\n"});
++  if (info.source == Source::kDeveloper) {
++    base::StrAppend(&text, {"It is not signed. It comes from the folder ",
++                            base::WideToUTF8(info.folder.value()), ".\n"});
++  } else {
++    base::StrAppend(&text, {"Signed with the key ", info.publisher, ".\n"});
++  }
++  base::StrAppend(&text, {"Content: ", pending.content_fingerprint, "\n\n",
++                          "Only allow Atoms from people you trust. Oxygen checks "
++                          "that this content stays unchanged."});
++  return base::UTF8ToUTF16(text);
++}
++
++}  // namespace
++
++OxygenAtomsPageHandler::OxygenAtomsPageHandler(
++    mojo::PendingReceiver<oxygen_atoms::mojom::PageHandler> receiver,
++    mojo::PendingRemote<oxygen_atoms::mojom::Page> page,
++    content::WebUI* web_ui)
++    : web_ui_(web_ui),
++      service_(oxygen::atoms::AtomServiceFactory::GetForProfile(
++          Profile::FromWebUI(web_ui)->GetOriginalProfile())),
++      receiver_(this, std::move(receiver)),
++      page_(std::move(page)) {
++  subscription_ = service_->AddObserver(base::BindRepeating(
++      [](OxygenAtomsPageHandler* handler) {
++        handler->page_->StateChanged(handler->BuildState());
++      },
++      base::Unretained(this)));
++}
++
++OxygenAtomsPageHandler::~OxygenAtomsPageHandler() {
++  if (select_file_dialog_) {
++    select_file_dialog_->ListenerDestroyed();
++  }
++}
++
++oxygen_atoms::mojom::StatePtr OxygenAtomsPageHandler::BuildState() const {
++  auto state = oxygen_atoms::mojom::State::New();
++  for (const AtomInfo& info : service_->GetAtoms()) {
++    state->atoms.push_back(ToMojo(info));
++  }
++  state->developer_mode = service_->IsDeveloperModeOn();
++  return state;
++}
++
++gfx::NativeWindow OxygenAtomsPageHandler::GetWindow() const {
++  return web_ui_->GetWebContents()->GetTopLevelNativeWindow();
++}
++
++void OxygenAtomsPageHandler::GetState(GetStateCallback callback) {
++  std::move(callback).Run(BuildState());
++}
++
++void OxygenAtomsPageHandler::SetEnabled(const std::string& id, bool enabled) {
++  service_->SetEnabled(id, enabled);
++}
++
++void OxygenAtomsPageHandler::InstallFromFile(InstallFromFileCallback callback) {
++  Choose(ui::SelectFileDialog::SELECT_OPEN_FILE, std::move(callback));
++}
++
++void OxygenAtomsPageHandler::LoadFolder(LoadFolderCallback callback) {
++  if (!service_->IsDeveloperModeOn()) {
++    std::move(callback).Run("Turn on developer mode first.");
++    return;
++  }
++  Choose(ui::SelectFileDialog::SELECT_FOLDER, std::move(callback));
++}
++
++void OxygenAtomsPageHandler::Choose(
++    ui::SelectFileDialog::Type type,
++    base::OnceCallback<void(const std::string&)> callback) {
++  if (pending_callback_) {
++    std::move(callback).Run("");
++    return;
++  }
++  pending_callback_ = std::move(callback);
++  dialog_type_ = type;
++  select_file_dialog_ = ui::SelectFileDialog::Create(
++      this,
++      std::make_unique<ChromeSelectFilePolicy>(web_ui_->GetWebContents()));
++  ui::SelectFileDialog::FileTypeInfo file_types;
++  file_types.extensions = {{FILE_PATH_LITERAL("oxatom")}};
++  file_types.extension_description_overrides = {u"Oxygen Atom"};
++  const bool is_file = type == ui::SelectFileDialog::SELECT_OPEN_FILE;
++  select_file_dialog_->SelectFile(
++      type, is_file ? u"Install an Atom" : u"Load an Atom from a folder",
++      base::FilePath(), is_file ? &file_types : nullptr, 1,
++      FILE_PATH_LITERAL(""), GetWindow());
++}
++
++void OxygenAtomsPageHandler::FileSelected(const ui::SelectedFileInfo& file,
++                                          int index) {
++  select_file_dialog_ = nullptr;
++  auto callback = base::BindOnce(&OxygenAtomsPageHandler::OnInspected,
++                                 weak_factory_.GetWeakPtr());
++  if (dialog_type_ == ui::SelectFileDialog::SELECT_FOLDER) {
++    service_->InspectFolder(file.path(), std::move(callback));
++  } else {
++    service_->InspectPackage(file.path(), std::move(callback));
++  }
++}
++
++void OxygenAtomsPageHandler::FileSelectionCanceled() {
++  select_file_dialog_ = nullptr;
++  Finish("");
++}
++
++void OxygenAtomsPageHandler::OnInspected(
++    base::expected<PendingAtom, std::string> pending) {
++  if (!pending.has_value()) {
++    Finish(pending.error());
++    return;
++  }
++  // The answer comes from a dialog of the browser, which the page can't reach.
++  chrome::ShowQuestionMessageBoxAsync(
++      GetWindow(),
++      base::UTF8ToUTF16(base::StrCat({"Allow \"", pending->info.name, "\" ",
++                                      pending->info.version, "?"})),
++      DescribeForApproval(*pending),
++      base::BindOnce(
++          [](base::WeakPtr<OxygenAtomsPageHandler> handler, std::string token,
++             std::string name, chrome::MessageBoxResult result) {
++            if (!handler) {
++              return;
++            }
++            if (result != chrome::MESSAGE_BOX_RESULT_YES) {
++              handler->service_->Discard(token);
++              handler->Finish("");
++              return;
++            }
++            handler->service_->Approve(
++                token, base::BindOnce(
++                           [](base::WeakPtr<OxygenAtomsPageHandler> handler,
++                              std::string name, std::string error) {
++                             if (handler) {
++                               handler->Finish(error.empty()
++                                                   ? name + " is installed."
++                                                   : error);
++                             }
++                           },
++                           handler, name));
++          },
++          weak_factory_.GetWeakPtr(), pending->token, pending->info.name));
++}
++
++void OxygenAtomsPageHandler::Finish(const std::string& message) {
++  if (pending_callback_) {
++    std::move(pending_callback_).Run(message);
++  }
++}
++
++void OxygenAtomsPageHandler::Remove(const std::string& id,
++                                    RemoveCallback callback) {
++  service_->Remove(id, std::move(callback));
++}
++
++void OxygenAtomsPageHandler::Reload(const std::string& id,
++                                    ReloadCallback callback) {
++  service_->Reload(id, base::BindOnce(
++                           [](ReloadCallback callback, std::string error) {
++                             std::move(callback).Run(error);
++                           },
++                           std::move(callback)));
++}
++
++void OxygenAtomsPageHandler::SetDeveloperMode(bool on,
++                                              SetDeveloperModeCallback callback) {
++  if (!on) {
++    service_->SetDeveloperMode(false);
++    std::move(callback).Run();
++    return;
++  }
++  chrome::ShowQuestionMessageBoxAsync(
++      GetWindow(), u"Turn on developer mode?",
++      u"Unsigned Atoms can then be loaded from folders on this PC. Each one "
++      u"still needs your approval.\n\nOnly turn this on if you write Atoms "
++      u"yourself.",
++      base::BindOnce(
++          [](base::WeakPtr<OxygenAtomsPageHandler> handler,
++             SetDeveloperModeCallback callback, chrome::MessageBoxResult result) {
++            if (handler && result == chrome::MESSAGE_BOX_RESULT_YES) {
++              handler->service_->SetDeveloperMode(true);
++            }
++            std::move(callback).Run();
++          },
++          weak_factory_.GetWeakPtr(), std::move(callback)));
++}
+--- /dev/null
++++ b/chrome/browser/resources/oxygen_atoms/BUILD.gn
+@@ -0,0 +1,21 @@
++# Copyright 2026 The Oxygen Browser Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++import("//ui/webui/resources/tools/build_webui.gni")
++
++build_webui("build") {
++  grd_prefix = "oxygen_atoms"
++  static_files = [ "oxygen_atoms.html" ]
++  ts_files = [ "oxygen_atoms.ts" ]
++
++  mojo_files_deps =
++      [ "//chrome/browser/ui/webui/oxygen_atoms:mojo_bindings_ts__generator" ]
++  mojo_files = [ "$root_gen_dir/chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms.mojom-webui.ts" ]
++
++  ts_deps = [
++    "//ui/webui/resources/js:build_ts",
++    "//ui/webui/resources/mojo:build_ts",
++  ]
++  webui_context_type = "trusted"
++}
+--- /dev/null
++++ b/chrome/browser/resources/oxygen_atoms/oxygen_atoms.html
+@@ -0,0 +1,112 @@
++<!doctype html>
++<html dir="ltr" lang="en">
++  <head>
++    <meta charset="utf-8">
++    <title>Atoms</title>
++    <style>
++      html {
++        --ox-ink: #101722;
++        --ox-ink-2: rgba(16, 23, 34, 0.66);
++        --ox-bg: #F4F7FA;
++        --ox-card: #FFFFFF;
++        --ox-hairline: rgba(18, 32, 52, 0.1);
++        --ox-accent: #35627F;
++        --ox-accent-ink: #FFFFFF;
++        --ox-warn: #9A5B00;
++        --ox-bad: #A3302A;
++        --ox-track-off: rgba(18, 32, 52, 0.22);
++        background: var(--ox-bg);
++        color: var(--ox-ink);
++        color-scheme: light dark;
++        font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
++        font-size: 14px;
++        line-height: 1.45;
++      }
++      @media (prefers-color-scheme: dark) {
++        html {
++          --ox-ink: #EEF3F8;
++          --ox-ink-2: rgba(226, 235, 245, 0.68);
++          --ox-bg: #10141B;
++          --ox-card: #181D26;
++          --ox-hairline: rgba(220, 236, 252, 0.1);
++          --ox-accent: #CFE3F4;
++          --ox-accent-ink: #10141B;
++          --ox-warn: #E8B35A;
++          --ox-bad: #F08A80;
++          --ox-track-off: rgba(220, 236, 252, 0.22);
++        }
++      }
++      * { box-sizing: border-box; }
++      [hidden] { display: none !important; }
++      body { margin: 0 auto; max-width: 720px; padding: 40px 24px; }
++      h1 { font-size: 26px; font-weight: 650; margin: 0 0 4px; }
++      h2 { font-size: 13px; font-weight: 600; letter-spacing: 0.04em; margin: 28px 0 8px;
++           color: var(--ox-ink-2); text-transform: uppercase; }
++      p { margin: 0; }
++      .intro { color: var(--ox-ink-2); margin-bottom: 20px; }
++      .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
++      button { font: inherit; color: inherit; cursor: pointer; }
++      button.primary, button.secondary {
++        border-radius: 999px; padding: 7px 16px; font-weight: 600;
++      }
++      button.primary { background: var(--ox-accent); border: 0; color: var(--ox-accent-ink); }
++      button.secondary { background: none; border: 1px solid var(--ox-hairline); }
++      button.link { background: none; border: 0; color: var(--ox-accent); padding: 0; font-weight: 600; }
++      :focus-visible { outline: 2px solid var(--ox-accent); outline-offset: 2px; }
++      #message { color: var(--ox-ink-2); min-height: 1.45em; margin-top: 10px; }
++      .card { background: var(--ox-card); border: 1px solid var(--ox-hairline);
++              border-radius: 14px; padding: 16px; display: flex; gap: 16px; margin-bottom: 10px; }
++      .card > .text { flex: 1; min-width: 0; }
++      .name { font-weight: 600; font-size: 15px; }
++      .version { color: var(--ox-ink-2); font-weight: 400; margin-inline-start: 6px; }
++      .detail { color: var(--ox-ink-2); font-size: 13px; margin-top: 2px; overflow-wrap: anywhere; }
++      .warning { color: var(--ox-warn); font-size: 13px; margin-top: 4px; }
++      .problem { color: var(--ox-bad); font-size: 13px; margin-top: 4px; }
++      .card .links { display: flex; gap: 16px; margin-top: 8px; }
++      .switch { flex-shrink: 0; width: 38px; height: 22px; padding: 3px; border: 0;
++                border-radius: 999px; background: var(--ox-track-off); }
++      .switch::after { content: ''; display: block; width: 16px; height: 16px; border-radius: 50%;
++                       background: #FFF; transition: transform 160ms; }
++      .switch[aria-checked="true"] { background: var(--ox-accent); }
++      .switch[aria-checked="true"]::after { transform: translateX(16px); background: var(--ox-accent-ink); }
++      .switch:disabled { opacity: 0.4; cursor: default; }
++      .developer { border-top: 1px solid var(--ox-hairline); margin-top: 32px; padding-top: 20px; }
++      .banner { border: 1px solid var(--ox-warn); color: var(--ox-warn); border-radius: 12px;
++                padding: 10px 14px; margin-bottom: 16px; }
++    </style>
++  </head>
++  <body>
++    <h1>Atoms</h1>
++    <p class="intro">Atoms add features to Oxygen. Those of Oxygen are checked on
++      every start. Others only run once you allow them, and stop if they change.</p>
++    <div id="developerBanner" class="banner" hidden>Developer mode is on: unsigned
++      Atoms can be loaded from folders.</div>
++    <div class="actions">
++      <button id="install" class="primary" type="button">Install from file…</button>
++      <button id="loadFolder" class="secondary" type="button" hidden>Load folder…</button>
++    </div>
++    <p id="message" role="status"></p>
++
++    <section id="builtIn"><h2>Atoms of Oxygen</h2><div class="list"></div></section>
++    <section id="installed" hidden><h2>Installed</h2><div class="list"></div></section>
++    <section id="developer" hidden><h2>From folders</h2><div class="list"></div></section>
++    <section id="unknown" hidden>
++      <h2>Not running</h2>
++      <p class="detail">These were found in Oxygen's folder, but you didn't install
++        them through this page, or they changed. Remove them if you don't know them.</p>
++      <div class="list"></div>
++    </section>
++
++    <div class="developer">
++      <div class="card">
++        <div class="text">
++          <div class="name">Developer mode</div>
++          <div class="detail">Load unsigned Atoms that you write yourself from a folder.</div>
++        </div>
++        <button id="developerMode" class="switch" type="button" role="switch"
++            aria-label="Developer mode"></button>
++      </div>
++    </div>
++    <script type="module" src="oxygen_atoms.js"></script>
++  </body>
++</html>
+--- /dev/null
++++ b/chrome/browser/resources/oxygen_atoms/oxygen_atoms.ts
+@@ -0,0 +1,134 @@
++// Copyright 2026 The Oxygen Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++import {assert} from 'chrome://resources/js/assert.js';
++
++import type {Atom, State} from './oxygen_atoms.mojom-webui.js';
++import {PageCallbackRouter, PageHandlerFactory, PageHandlerRemote, Source} from './oxygen_atoms.mojom-webui.js';
++
++const handler = new PageHandlerRemote();
++const callbackRouter = new PageCallbackRouter();
++PageHandlerFactory.getRemote().createPageHandler(
++    callbackRouter.$.bindNewPipeAndPassRemote(),
++    handler.$.bindNewPipeAndPassReceiver());
++
++function getElement<T extends HTMLElement = HTMLElement>(id: string): T {
++  const element = document.getElementById(id);
++  assert(element);
++  return element as T;
++}
++
++const message = getElement('message');
++
++const SECTIONS: Record<Source, string> = {
++  [Source.kBuiltIn]: 'builtIn',
++  [Source.kInstalled]: 'installed',
++  [Source.kDeveloper]: 'developer',
++  [Source.kUnknown]: 'unknown',
++};
++
++function text(className: string, content: string): HTMLElement {
++  return Object.assign(document.createElement('div'), {className, textContent: content});
++}
++
++function link(label: string, onClick: () => void): HTMLButtonElement {
++  const button = Object.assign(document.createElement('button'), {
++    className: 'link',
++    type: 'button',
++    textContent: label,
++  });
++  button.addEventListener('click', onClick);
++  return button;
++}
++
++function createCard(atom: Atom): HTMLElement {
++  const card = Object.assign(document.createElement('div'), {className: 'card'});
++  const body = Object.assign(document.createElement('div'), {className: 'text'});
++  const name = text('name', atom.name);
++  if (atom.version) {
++    name.append(Object.assign(document.createElement('span'),
++                              {className: 'version', textContent: atom.version}));
++  }
++  body.append(name);
++  if (atom.description) {
++    body.append(text('detail', atom.description));
++  }
++  if (atom.source !== Source.kBuiltIn && atom.sites.length) {
++    body.append(text('detail', atom.runsOnAllSites ?
++                         'Runs on every website' :
++                         `Runs on ${atom.sites.join(', ')}`));
++  }
++  if (atom.publisher) {
++    body.append(text('detail', `Key ${atom.publisher}`));
++  }
++  if (atom.folder) {
++    body.append(text('detail', atom.folder));
++  }
++  if (atom.source !== Source.kBuiltIn && atom.usesMainWorld) {
++    body.append(text('warning', 'Can see what you type on these sites'));
++  }
++  if (atom.problem) {
++    body.append(text('problem', atom.problem));
++  }
++  const links = Object.assign(document.createElement('div'), {className: 'links'});
++  if (atom.source === Source.kDeveloper) {
++    links.append(link('Reload', async () => {
++      message.textContent = (await handler.reload(atom.id)).message;
++    }));
++  }
++  if (atom.source !== Source.kBuiltIn) {
++    links.append(link('Remove', () => handler.remove(atom.id)));
++  }
++  if (links.children.length) {
++    body.append(links);
++  }
++  card.append(body);
++
++  if (atom.source !== Source.kUnknown) {
++    const toggle = Object.assign(document.createElement('button'), {
++      className: 'switch',
++      type: 'button',
++      disabled: !!atom.problem,
++    });
++    toggle.setAttribute('role', 'switch');
++    toggle.setAttribute('aria-label', atom.name);
++    toggle.setAttribute('aria-checked', String(atom.enabled));
++    toggle.addEventListener('click', () => {
++      const enabled = toggle.getAttribute('aria-checked') !== 'true';
++      toggle.setAttribute('aria-checked', String(enabled));
++      handler.setEnabled(atom.id, enabled);
++    });
++    card.append(toggle);
++  }
++  return card;
++}
++
++function render(state: State) {
++  for (const id of Object.values(SECTIONS)) {
++    const section = getElement(id);
++    const cards = state.atoms.filter(atom => SECTIONS[atom.source] === id)
++                      .map(createCard);
++    section.querySelector('.list')!.replaceChildren(...cards);
++    section.hidden = id !== 'builtIn' && cards.length === 0;
++  }
++  getElement('developerMode').setAttribute('aria-checked',
++                                           String(state.developerMode));
++  getElement('developerBanner').hidden = !state.developerMode;
++  getElement('loadFolder').hidden = !state.developerMode;
++}
++
++getElement('install').addEventListener('click', async () => {
++  message.textContent = (await handler.installFromFile()).message;
++});
++getElement('loadFolder').addEventListener('click', async () => {
++  message.textContent = (await handler.loadFolder()).message;
++});
++getElement('developerMode').addEventListener('click', async () => {
++  const on = getElement('developerMode').getAttribute('aria-checked') !== 'true';
++  await handler.setDeveloperMode(on);
++  render((await handler.getState()).state);
++});
++
++callbackRouter.stateChanged.addListener(render);
++handler.getState().then(({state}) => render(state));
+--- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
++++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
+@@ -140,6 +140,7 @@
+ #include "chrome/browser/ui/webui/side_panel/tabs_from_other_devices/tabs_from_other_devices_side_panel_ui.h"
+ #include "chrome/browser/ui/webui/support_tool/support_tool_ui.h"
+ #include "chrome/browser/ui/webui/system/system_info_ui.h"
++#include "chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms_ui.h"
+ #include "chrome/browser/ui/webui/oxygen_menu/oxygen_menu_ui.h"
+ #include "chrome/browser/ui/webui/tab_search/tab_search_ui.h"
+ #include "chrome/browser/ui/webui/user_education_internals/user_education_internals_ui.h"
+@@ -416,6 +417,7 @@
+   map.AddWebUIConfig(std::make_unique<SystemInfoUIConfig>());
+   map.AddWebUIConfig(std::make_unique<tabs::TabGroupHomeUIConfig>());
+   map.AddWebUIConfig(std::make_unique<OxygenMenuUIConfig>());
++  map.AddWebUIConfig(std::make_unique<OxygenAtomsUIConfig>());
+   map.AddWebUIConfig(std::make_unique<TabSearchUIConfig>());
+   map.AddWebUIConfig(std::make_unique<TabsFromOtherDevicesUIConfig>());
+   map.AddWebUIConfig(std::make_unique<TermsUIConfig>());
+--- a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
++++ b/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
+@@ -88,6 +88,7 @@
+ #include "chrome/browser/ui/webui/side_panel/reading_list/reading_list_ui.h"
+ #include "chrome/browser/ui/webui/side_panel/tabs_from_other_devices/tabs_from_other_devices_side_panel_ui.h"
+ #include "chrome/browser/ui/webui/tab_search/tab_search.mojom.h"
++#include "chrome/browser/ui/webui/oxygen_atoms/oxygen_atoms_ui.h"
+ #include "chrome/browser/ui/webui/oxygen_menu/oxygen_menu_ui.h"
+ #include "chrome/browser/ui/webui/tab_search/tab_search_ui.h"
+ #include "chrome/browser/ui/webui/user_education_internals/user_education_internals_ui.h"
+@@ -574,6 +575,8 @@
+ 
+   registry.ForWebUI<OxygenMenuUI>()
+       .Add<oxygen_menu::mojom::PageHandlerFactory>();
++  registry.ForWebUI<OxygenAtomsUI>()
++      .Add<oxygen_atoms::mojom::PageHandlerFactory>();
+   registry.ForWebUI<TabSearchUI>()
+       .Add<tab_search::mojom::PageHandlerFactory>()
+       .Add<tab_search::mojom::SearchHandler>();
+--- a/chrome/browser/resources/BUILD.gn
++++ b/chrome/browser/resources/BUILD.gn
+@@ -105,6 +105,7 @@
+       "support_tool:resources",
+       "tab_group_home:resources",
+       "tab_group_shared:resources",
++      "oxygen_atoms:resources",
+       "oxygen_menu:resources",
+       "tab_search:resources",
+       "web_app_internals:resources",
+--- a/chrome/chrome_paks.gni
++++ b/chrome/chrome_paks.gni
+@@ -282,6 +282,7 @@
+         "$root_gen_dir/chrome/tab_group_home_resources.pak",
+         "$root_gen_dir/chrome/tab_group_shared_resources.pak",
+         "$root_gen_dir/chrome/oxygen_filter_list_resources.pak",
++        "$root_gen_dir/chrome/oxygen_atoms_resources.pak",
+         "$root_gen_dir/chrome/oxygen_menu_resources.pak",
+         "$root_gen_dir/chrome/tab_search_resources.pak",
+         "$root_gen_dir/chrome/web_app_internals_resources.pak",
+--- a/tools/gritsettings/resource_ids.spec
++++ b/tools/gritsettings/resource_ids.spec
+@@ -1819,6 +1819,11 @@
+     "includes": [10320],
+   },
+ 
++  "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/oxygen_atoms/resources.grd": {
++    "META": {"sizes": {"includes": [10]}},
++    "includes": [10340],
++  },
++
+   "<(SHARED_INTERMEDIATE_DIR)/THIS_IS_A_PLACEHOLDER.grd": {
+     "META": {"sizes": {"includes": [800]}},
+     "includes": [12000],
+--- a/chrome/browser/ui/webui/BUILD.gn
++++ b/chrome/browser/ui/webui/BUILD.gn
+@@ -144,6 +144,7 @@
+       "//chrome/browser/ui/webui/side_panel/history_clusters",
+       "//chrome/browser/ui/webui/side_panel/read_anything",
+       "//chrome/browser/ui/webui/side_panel/tabs_from_other_devices",
++      "//chrome/browser/ui/webui/oxygen_atoms",
+       "//chrome/browser/ui/webui/oxygen_menu",
+       "//chrome/browser/ui/webui/tab_search",
+       "//chrome/browser/ui/webui/web_app_internals",

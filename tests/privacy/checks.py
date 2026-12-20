@@ -65,6 +65,8 @@ class Run:
     notification_sites: tuple[str, ...] = ()
     # The user's languages, if not those of this PC. The first is the browser's own.
     languages: tuple[str, ...] = ()
+    # Oxygen Atoms that the user switched off.
+    disabled_atoms: tuple[str, ...] = ()
     # The pages to wait for, as host and path, when they aren't simply `urls`.
     pages: tuple[str, ...] = ()
     restarts: tuple[Restart, ...] = ()
